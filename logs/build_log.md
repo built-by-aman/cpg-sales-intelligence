@@ -115,3 +115,66 @@ listed quality issues. Tests, doc updates, single commit.
 2. Returns are injected BEFORE the dirtying pass, so a small fraction of
    negative-quantity rows may be nulled by the null_qty pass; current
    volumes leave ~400+ negative rows intact, well above the ≥1 test floor.
+
+---
+
+## 2026-06-22 — fix: POS sell-out conserves units against sell-in
+
+**Request:** Cumulative sell-out / net sell-in was 0.52 — too large a
+persistent gap to represent channel inventory over a 24-month window. Fix
+the POS generator so sell-out is a principled function of the SAME demand
+the invoices use, with a short lag, weekly smoothing, and noise, such that
+cumulative POS ≈ 0.9–1.0 × cumulative NET sell-in and the gap becomes a
+fluctuating inventory signal.
+
+**Files updated (scope-limited to pos.py + config + test + two docs + the
+one-line plumbing in generate.py):**
+
+- `code/data_gen/config.py` — six new knobs on `GenConfig`:
+  `pos_target_ratio_lo=0.95`, `pos_target_ratio_hi=1.00`,
+  `pos_lag_weeks_min=1`, `pos_lag_weeks_max=3`, `pos_smooth_weeks=3`,
+  `pos_noise_sigma=0.25`.
+- `code/data_gen/pos.py` — rewritten. POS now uses the *same* demand
+  formula as sell-in (including `customer_type_weight`) at weekly grain
+  (`base/4.33`), then applies: (1) a deterministic per-store inventory lag
+  of 1–3 weeks, (2) a trailing 3-week moving average, (3) lognormal weekly
+  noise σ=0.25, (4) a global scale `target_ratio × Σ net_sellin / Σ raw_pos`
+  where `target_ratio` is drawn deterministically from `[0.95, 1.00]`.
+  0-unit rows are emitted (POS panels are dense), then the same light
+  quality issues (~2% null `units_sold`, ~0.5% duplicates) are layered on.
+- `code/data_gen/generate.py` — one-line plumbing change: now passes
+  `invoices_df=invoices` to `build_pos` so the scaler can read the actual
+  sell-in total. No other module changed.
+- `code/tests/test_data_gen.py` — new test
+  `test_cumulative_pos_conserves_against_net_sellin` asserts
+  `0.85 ≤ cumulative POS / net sell-in ≤ 1.05`. Existing weekly-grain tests
+  are unchanged — weekly ratios are intentionally allowed to swing both
+  directions, since the swing IS the inventory signal.
+- `docs/design/design-doc.md` — generator §7 rewritten to document the
+  inventory-timing interpretation (lag + smooth + noise + global scale),
+  replacing the earlier "wider noise" wording that implied a coverage gap.
+- `docs/adr/0002-data-model.md` — Implementation-status section reframed:
+  the gap is a timing signal that conserves at window level, not a
+  coverage factor.
+
+**Test result:** `pytest` — `21 passed in 12.21s`.
+
+**New profile (default seed):**
+
+- POS rows: 125,424 (up from 68,934 — every (store, sku, week) cell now
+  emits a row, including 0-unit weeks; dupes and nulls layered on top).
+- Cumulative NET sell-in units: 182,667
+- Cumulative sell-out units    : 176,213
+- **Window-level ratio sell-out / net sell-in: 0.965** (was 0.519; new
+  conservation test floor 0.85, ceiling 1.05).
+- Weekly ratio distribution (104 weeks compared, all-format date parsing):
+  min 0.627, p10 0.790, median 1.007, p90 1.191, max 1.645.
+- 53 weeks sell-out > sell-in, 51 weeks sell-out < sell-in — the gap
+  fluctuates in both directions as designed.
+
+**Git commit (this run):** see `fix(data): POS sell-out conserves units vs sell-in` in `git log`.
+
+**Notes:** invoice generation, dimensions, demand, and utilities are
+unchanged from CMD-04; the seed (`20260622`) is fixed so the invoice
+artefacts under `data/raw/` are byte-identical to the previous run. Only
+`pos_sellout.csv` changes.

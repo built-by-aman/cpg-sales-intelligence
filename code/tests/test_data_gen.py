@@ -151,6 +151,32 @@ def test_pos_is_weekly_grain_with_monday_starts(pos_sellout: pd.DataFrame):
     assert diffs == {7}, f"expected uniform 7-day spacing, got {diffs}"
 
 
+# ---------------------------------------------------------------- conservation
+
+def test_cumulative_pos_conserves_against_net_sellin(
+    pos_a: pd.DataFrame,
+    pos_b: pd.DataFrame,
+    pos_sellout: pd.DataFrame,
+):
+    """Cumulative sell-out should approximately match cumulative NET sell-in.
+
+    The window-level ratio pins the two facts as the SAME underlying demand.
+    Weekly ratios are intentionally allowed to swing above and below 1.0 —
+    that swing is the channel inventory-timing signal `gold_sellin_vs_sellout`
+    is meant to surface.
+    """
+    net_sellin = (
+        pos_a["quantity"].dropna().sum()
+        + pos_b["qty"].dropna().sum()
+    )
+    cum_pos = pos_sellout["units_sold"].dropna().sum()
+    ratio = cum_pos / net_sellin
+    assert 0.85 <= ratio <= 1.05, (
+        f"cumulative POS / net sell-in = {ratio:.3f}, "
+        f"expected window-level conservation in [0.85, 1.05]"
+    )
+
+
 # ---------------------------------------------------------------- determinism
 
 def test_same_seed_yields_identical_row_counts(tmp_path: Path):

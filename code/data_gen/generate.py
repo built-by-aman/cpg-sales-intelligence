@@ -58,7 +58,7 @@ def generate_all(
     pos_a.to_csv(out / "invoices_pos_a.csv", index=False)
     pos_b.to_csv(out / "invoices_pos_b.csv", index=False)
 
-    pos = build_pos(cfg, dims, rng)
+    pos = build_pos(cfg, dims, rng, invoices_df=invoices)
     pos.to_csv(out / "pos_sellout.csv", index=False)
 
     counts = {

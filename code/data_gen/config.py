@@ -41,5 +41,17 @@ class GenConfig:
     # The customer whose invoices are routed to pos_b with drifted columns.
     pos_b_customer_id: str = "CUST-0103"  # EuroMart Holdings (EUR distributor)
 
+    # Sell-out shaping. POS is derived from the same demand as sell-in, then
+    # shaped via a per-store inventory lag, a trailing moving-average smooth,
+    # modest weekly noise, and a global scale so cumulative POS lands at
+    # `[lo, hi]` × cumulative NET sell-in over the window. The gap is then
+    # a fluctuating inventory-timing signal, not a coverage factor.
+    pos_target_ratio_lo: float = 0.95
+    pos_target_ratio_hi: float = 1.00
+    pos_lag_weeks_min: int = 1
+    pos_lag_weeks_max: int = 3  # inclusive
+    pos_smooth_weeks: int = 3
+    pos_noise_sigma: float = 0.25
+
     def with_overrides(self, **kw) -> GenConfig:
         return replace(self, **kw)

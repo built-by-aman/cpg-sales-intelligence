@@ -172,9 +172,23 @@ demand = base_per_sku × monthly_seasonality(category) × region_popularity
          × yearly_trend(1.08^years) × promo_lift × customer_type_weight × noise
 ```
 
-Sell-out uses the same model with its own wider noise and a weekly cadence, so
-the two facts are related but differ — producing a realistic sell-in vs
-sell-out gap that the gold mart `gold_sellin_vs_sellout` will surface.
+Sell-out is derived from that same demand at weekly cadence, then shaped into
+a consumer-sales signal:
+
+1. **Per-store inventory lag** of 1–3 weeks (the time it takes for an invoice
+   to land at a retailer and become available on shelves).
+2. **Trailing 3-week moving average** smoothing — consumer demand is steadier
+   than the lumpy weekly shipment cadence.
+3. **Modest weekly lognormal noise** (σ = 0.25) on top of the smoothed series.
+4. **Global scale** so cumulative POS lands at
+   `target_ratio × cumulative NET sell-in` over the 24-month window, with
+   `target_ratio` drawn deterministically from `[0.95, 1.00]`.
+
+The result: units approximately conserve at window level, but **weekly**
+sell-out vs sell-in fluctuates above and below 1.0 as channel inventory
+builds up after each shipment and depletes through consumer demand. That
+weekly fluctuation — not a flat coverage factor — is the channel-inventory
+signal `gold_sellin_vs_sellout` is meant to surface.
 
 Quality issues are baked in deliberately so the transform layer has something
 to clean: ~5% null `unit_price`, ~3% null/zero `quantity`, mixed date formats

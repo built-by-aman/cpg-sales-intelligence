@@ -68,10 +68,18 @@ files under `data/raw/`:
   Mondays as the week anchor.
 
 Both facts are driven by the same demand model (see design doc §7) — same
-seasonality, region popularity, yearly trend, and promo lift — so the gold
-gap view `gold_sellin_vs_sellout` is meaningful (sell-out totals run lower
-than sell-in totals once channel inventory builds up, exactly the signal
-the dashboard is meant to surface).
+seasonality, region popularity, yearly trend, promo lift, and customer-type
+weight. The POS series adds a 1–3 week per-store inventory lag, a trailing
+3-week smoothing, modest weekly noise, and a global scale pinning cumulative
+sell-out at ~95–100% of cumulative NET sell-in over the 24-month window.
+
+This makes `gold_sellin_vs_sellout` an **inventory-timing** view, not a
+coverage factor: at window level units roughly conserve (you cannot ship 100
+units and have only 50 sold through over two years without building a
+warehouse), but week-to-week the ratio swings above and below 1.0 as channel
+inventory builds up after each invoice arrives and depletes through consumer
+demand. That fluctuation is the channel-depletion-vs-build-up signal the
+dashboard is meant to surface.
 
 The conformed dimensions and clean state→region lookup (`region_ref.csv`)
 are also generated; the `store_region.csv` state column carries deliberate
