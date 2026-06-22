@@ -202,7 +202,64 @@ Determinism is enforced by a single seeded `np.random.default_rng` threaded
 through every step. `python -m data_gen` (or `data_gen.generate_all()`) is
 the entry point.
 
-## 8. Ops
+## 8. Bronze ingestion (`code/ingestion`)
+
+The lakehouse is a **single DuckDB file** — `data/warehouse.duckdb` (gitignored)
+— with three schemas: `bronze`, `silver`, `gold`. This is the local stand-in
+for a managed lakehouse; consumers (forecasting, insights, api, ui) only know
+the table contract, so the storage layer can be swapped later. ADR 0004
+records the rationale.
+
+**Bronze rule (strict):** a faithful 1:1 copy of source plus load metadata.
+Schema drift is reconciled (pos_b's renamed columns are mapped onto canonical
+names) but **values are not cleaned**. Nulls, duplicates, mixed date formats,
+dual currency, and orphan SKUs all survive verbatim. Cleaning happens in silver.
+
+Tables created:
+
+| Table                    | Source                                            |
+|--------------------------|---------------------------------------------------|
+| `bronze.product_master`  | `product_master.csv`                              |
+| `bronze.customer_master` | `customer_master.csv`                             |
+| `bronze.store_region`    | `store_region.csv`                                |
+| `bronze.region_ref`      | `region_ref.csv`                                  |
+| `bronze.promo_calendar`  | `promo_calendar.csv`                              |
+| `bronze.pos_sellout`     | `pos_sellout.csv`                                 |
+| `bronze.invoices`        | `invoices_pos_a.csv ∪ invoices_pos_b.csv`         |
+
+Every bronze table carries three metadata columns:
+
+- `_source_file`    — the source CSV's basename. For `bronze.invoices` this
+                      distinguishes pos_a rows from pos_b rows.
+- `_loaded_at`      — DuckDB `CURRENT_TIMESTAMP` at the moment of load.
+- `_ingest_run_id`  — UUID4 issued once per `build_bronze()` call; the same id
+                      stamps every row loaded in that run.
+
+CSVs are read with DuckDB's `read_csv_auto(path, all_varchar=True)` so every
+column is loaded as VARCHAR and messy values survive intact (empty CSV cells
+still become SQL `NULL` via DuckDB's default `nullstr=""`). The build is
+**idempotent**: each call drops and recreates the `bronze` schema, so a rerun
+on the same raw inputs is deterministic at row-count level.
+
+Schema-drift mapping for `bronze.invoices`:
+
+```
+pos_b column  →  canonical column
+inv_no        →  invoice_id
+date          →  invoice_date
+cust_id       →  customer_id
+store         →  store_id
+item_sku      →  sku
+qty           →  quantity
+price         →  unit_price
+curr          →  currency
+channel       →  channel
+```
+
+Entry points: `from ingestion import build_bronze` or `python -m ingestion`
+(both default to `data/warehouse.duckdb` and `data/raw/`).
+
+## 9. Ops
 
 - **Docker:** one image. Default `CMD` runs the API. Override `CMD` to launch
   the UI (`streamlit run code/ui/app.py`) or pipeline jobs.
@@ -213,7 +270,7 @@ the entry point.
 - **CD:** intentionally left as an extension point. The image is built in CI
   but not pushed; a follow-up ADR will record the deploy target when chosen.
 
-## 9. Extension points
+## 10. Extension points
 
 - **Lakehouse:** swap DuckDB for Spark + Delta. Consumers only know the
   table contract.

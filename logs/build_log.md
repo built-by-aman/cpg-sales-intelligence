@@ -178,3 +178,86 @@ one-line plumbing in generate.py):**
 unchanged from CMD-04; the seed (`20260622`) is fixed so the invoice
 artefacts under `data/raw/` are byte-identical to the previous run. Only
 `pos_sellout.csv` changes.
+
+---
+
+## 2026-06-22 — bronze ingestion (raw → DuckDB)
+
+**Request:** Build the ingestion layer that loads raw CSVs into a DuckDB
+bronze schema inside a single warehouse file. Reconcile pos_b's schema
+drift; preserve everything else (nulls, dupes, mixed dates, dual currency,
+orphan SKUs) verbatim. Tests must PROVE no cleaning happened.
+
+**Files added:**
+
+- `code/ingestion/bronze.py` — `build_bronze(db_path, raw_dir)`. Drops and
+  recreates the `bronze` schema (idempotent), loads each raw CSV via
+  `read_csv_auto(path, all_varchar=True)` so messy values survive intact,
+  stamps every row with `_source_file / _loaded_at / _ingest_run_id`
+  (UUID4 per call). Invoices are unioned with the canonical column
+  mapping for pos_b (`inv_no→invoice_id`, …, `curr→currency`).
+- `code/ingestion/__init__.py` — re-exports.
+- `code/ingestion/__main__.py` — CLI (`python -m ingestion`) defaulting to
+  `data/warehouse.duckdb` + `data/raw/`.
+- `code/tests/test_ingestion.py` — 13 new tests covering presence,
+  metadata columns, uniform run id, invoice union row counts,
+  source-file split, pos_b canonical-column mapping, mixed dates
+  preserved, both currencies preserved, orphan SKUs preserved, and the
+  two critical guarantees: **null unit_price count in bronze equals raw**
+  and **duplicate-row count in bronze equals raw**. Plus idempotency on
+  re-run and on in-place rebuild.
+- `docs/adr/0004-bronze-ingestion-and-warehouse-file.md` — records the
+  one-DuckDB-file decision (bronze/silver/gold schemas), the strict
+  bronze rule, and the schema-drift mapping policy.
+- `.gitattributes` — `* text=auto eol=lf` plus a few binary pins. Clears
+  the per-commit "LF will be replaced by CRLF" warnings on Windows
+  checkouts.
+
+**Files updated:**
+
+- `docs/design/design-doc.md` — new §8 "Bronze ingestion" documenting the
+  one-file lakehouse, the bronze rule, the table list, metadata columns,
+  and the schema-drift mapping. Old §8 (Ops) renumbered to §9, §9
+  (Extension points) to §10.
+- `CLAUDE.md` — `data/` layout updated to reflect the single
+  `warehouse.duckdb` file replacing the unused `bronze/silver/gold/`
+  sub-folders, and the hard-rule list now spells out the bronze rule
+  with an ADR-0004 reference.
+
+**Test result:** `pytest` — `34 passed in 16.15s` (was 21; added 13
+ingestion tests).
+
+**Bronze profile (`data/warehouse.duckdb`):**
+
+| Bronze table              | Rows    | Source                           |
+|---------------------------|---------|----------------------------------|
+| `bronze.product_master`   | 20      | `product_master.csv`             |
+| `bronze.customer_master`  | 14      | `customer_master.csv`            |
+| `bronze.store_region`     | 60      | `store_region.csv`               |
+| `bronze.region_ref`       | 15      | `region_ref.csv`                 |
+| `bronze.promo_calendar`   | 30      | `promo_calendar.csv`             |
+| `bronze.pos_sellout`      | 125,424 | `pos_sellout.csv`                |
+| `bronze.invoices`         | 14,651  | `invoices_pos_a.csv ∪ pos_b.csv` |
+
+Dirt-preservation checks (raw vs bronze):
+
+- `bronze.invoices` row count = 14,651 = 13,922 (pos_a) + 729 (pos_b) ✓
+- null `unit_price` rows = 731 in both raw and bronze ✓
+- duplicate canonical-row count = 287 in both raw and bronze ✓
+- `_source_file` cleanly splits 13,922 / 729 between pos_a and pos_b ✓
+- pos_b rows have non-null canonical columns for every row (schema-drift
+  mapping applied correctly) ✓
+
+**Git commit (this run):** see `feat(ingestion): raw → bronze loaders with schema-drift mapping` in `git log`.
+
+**Notes:**
+
+1. DuckDB's `read_csv_auto` with `all_varchar=True` still respects the
+   default `nullstr=""` — empty CSV cells become SQL `NULL`. That is what
+   lets the null-preservation test align exactly with `pd.isna()` counts
+   on the raw CSVs.
+2. The `bronze/`, `silver/`, `gold/` sub-folders under `data/` are now
+   vestigial — actual layered data lives in `data/warehouse.duckdb`. The
+   sub-folders remain because their `.gitkeep` files were committed in
+   CMD-03 and no current code reads them; removing them is a follow-up
+   for the silver-layer commit if anyone wants the layout cleaner.

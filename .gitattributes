@@ -1,0 +1,10 @@
+# Normalize line endings to LF across all text files. This clears the
+# "LF will be replaced by CRLF" warnings git shows on Windows checkouts.
+* text=auto eol=lf
+
+# Pin a few common binary types so git doesn't try to normalize them.
+*.duckdb binary
+*.parquet binary
+*.png binary
+*.jpg binary
+*.pdf binary

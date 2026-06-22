@@ -34,9 +34,16 @@ code/                  Python source. `code/` IS the import root (see pyproject)
                        **No business logic in UI.**
   tests/               pytest. One test module per code package, minimum.
 
-data/                  Medallion layout. Subfolder .gitkeep files are committed;
-                       data contents are gitignored (see .gitignore).
-  raw/  bronze/  silver/  gold/
+data/                  Raw landings + the lakehouse DB.
+  raw/                 Source CSVs from `code/data_gen/`. Subfolder
+                       `.gitkeep` files are committed; CSV contents are
+                       gitignored.
+  warehouse.duckdb     SINGLE DuckDB file holding schemas bronze / silver /
+                       gold (gitignored). The `bronze/`, `silver/`, `gold/`
+                       sub-folders exist only as historical .gitkeep
+                       placeholders — actual data lives in the DB file.
+                       Populated by `code/ingestion/` (bronze) and
+                       `code/transform/` (silver/gold, later).
 
 docs/
   design/design-doc.md Architecture, data model, intelligence design, ops.
@@ -68,6 +75,9 @@ requirements.txt            Pinned runtime + dev dependencies.
    happens behind FastAPI; UI calls the API.
 6. **DuckDB is read-only on gold.** Writes only happen in `ingestion/` and
    `transform/`. API services must open DuckDB in read-only mode.
+   **Bronze rule:** a 1:1 copy of source + load metadata. Schema drift may
+   be reconciled (column renames); values must not be cleaned. All cleaning
+   lives in silver. See ADR 0004.
 7. **No silent secrets in code.** Use `python-dotenv` / env vars; `.env` is
    gitignored.
 
