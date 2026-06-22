@@ -54,6 +54,30 @@ them separately in the UI with a perspective toggle.
 - More data to generate and conform than a single-fact toy. Worth it — the
   forecasting and LLM layers are far more interesting against two facts.
 
+## Implementation status (2026-06-22)
+
+The synthetic generator (`code/data_gen/`) materialises both facts as raw
+files under `data/raw/`:
+
+- `invoices_pos_a.csv` — sell-in main file, canonical column names.
+- `invoices_pos_b.csv` — sell-in **subset** (a single EUR-billed distributor's
+  invoices), with **drifted** column names (`inv_no, date, cust_id, store,
+  item_sku, qty, price, curr, channel`). Mirrors a separate POS system in
+  the real world that exports the same data with its own schema.
+- `pos_sellout.csv` — sell-out at `(store_id, sku, week_start)` grain with
+  Mondays as the week anchor.
+
+Both facts are driven by the same demand model (see design doc §7) — same
+seasonality, region popularity, yearly trend, and promo lift — so the gold
+gap view `gold_sellin_vs_sellout` is meaningful (sell-out totals run lower
+than sell-in totals once channel inventory builds up, exactly the signal
+the dashboard is meant to surface).
+
+The conformed dimensions and clean state→region lookup (`region_ref.csv`)
+are also generated; the `store_region.csv` state column carries deliberate
+dirty variants (`California` / `calif.` / `Calif`) that the silver-layer
+transform will clean by joining to `region_ref`.
+
 ## Extension points
 
 - Add `fact_inventory` (retailer-reported on-hand) to refine the gap signal.

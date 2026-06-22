@@ -149,7 +149,46 @@ Two engines, deliberately separated:
 - A single page with two tabs: **Dashboard** (charts + narration) and
   **Ask** (NL question box; renders the SQL the model produced and the result).
 
-## 7. Ops
+## 7. Synthetic data generator (`code/data_gen`)
+
+The pipeline runs end-to-end against synthetic data. The generator writes the
+dimensions and BOTH facts to `data/raw/` as CSVs:
+
+| File                    | Grain                          | Notes                              |
+|-------------------------|--------------------------------|------------------------------------|
+| `product_master.csv`    | sku                            | 20 SKUs across 5 categories        |
+| `customer_master.csv`   | customer_id                    | 14 customers, 4 customer_types     |
+| `store_region.csv`      | store_id                       | 60 stores; **dirty state strings** |
+| `region_ref.csv`        | state                          | CLEAN state→region lookup          |
+| `promo_calendar.csv`    | (target, region, window)       | 30 promo windows                   |
+| `invoices_pos_a.csv`    | invoice line                   | sell-in, main file, canonical cols |
+| `invoices_pos_b.csv`    | invoice line                   | sell-in subset, **drifted cols**   |
+| `pos_sellout.csv`       | store × sku × week (Mondays)   | sell-out                           |
+
+Both facts are driven by the same underlying demand:
+
+```
+demand = base_per_sku × monthly_seasonality(category) × region_popularity
+         × yearly_trend(1.08^years) × promo_lift × customer_type_weight × noise
+```
+
+Sell-out uses the same model with its own wider noise and a weekly cadence, so
+the two facts are related but differ — producing a realistic sell-in vs
+sell-out gap that the gold mart `gold_sellin_vs_sellout` will surface.
+
+Quality issues are baked in deliberately so the transform layer has something
+to clean: ~5% null `unit_price`, ~3% null/zero `quantity`, mixed date formats
+(ISO / `MM/DD/YYYY` / `DD/MM/YYYY` / `DD.MM.YYYY`), ~2% duplicate invoice
+lines, ~2-4% returns (negative quantity), dual currency (USD majority + EUR
+subset routed entirely to `invoices_pos_b.csv`), inconsistent state strings in
+`store_region.csv` (`CA` / `California` / `calif.`), and a handful of orphan
+SKUs (`GHOST-001..003`) absent from `product_master.csv`.
+
+Determinism is enforced by a single seeded `np.random.default_rng` threaded
+through every step. `python -m data_gen` (or `data_gen.generate_all()`) is
+the entry point.
+
+## 8. Ops
 
 - **Docker:** one image. Default `CMD` runs the API. Override `CMD` to launch
   the UI (`streamlit run code/ui/app.py`) or pipeline jobs.
@@ -160,7 +199,7 @@ Two engines, deliberately separated:
 - **CD:** intentionally left as an extension point. The image is built in CI
   but not pushed; a follow-up ADR will record the deploy target when chosen.
 
-## 8. Extension points
+## 9. Extension points
 
 - **Lakehouse:** swap DuckDB for Spark + Delta. Consumers only know the
   table contract.
