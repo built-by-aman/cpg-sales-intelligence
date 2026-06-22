@@ -4,24 +4,22 @@ CPG sales-intelligence skeleton — a medallion lakehouse over DuckDB feeding a
 forecasting engine and an LLM-narrated analytics surface, exposed through a thin
 FastAPI service and a Streamlit dashboard.
 
-This repo is the **scaffold only**: structure, docs, logging, config, CI. No
-application logic and no data are included in this commit.
-
 ## Layout
 
 ```
 cpg-sales-intelligence/
 ├── code/                    # Python source (import root)
-│   ├── data_gen/            # synthetic CPG data generator (later)
+│   ├── data_gen/            # synthetic CPG data generator → data/raw/
 │   ├── ingestion/           # raw  → bronze
-│   ├── transform/           # bronze → silver → gold
+│   ├── transform/           # bronze → silver → gold (silver landed; gold next)
 │   ├── forecasting/         # ML/stats numbers (sklearn / statsmodels)
 │   ├── insights/            # LLM narration + text-to-SQL (Anthropic Claude)
 │   ├── api/                 # FastAPI routers + services
 │   ├── ui/                  # Streamlit client
 │   └── tests/               # pytest suite
-├── data/                    # medallion layout (contents gitignored)
-│   ├── raw/  bronze/  silver/  gold/
+├── data/
+│   ├── raw/                 # CSV landings (gitignored)
+│   └── warehouse.duckdb     # one DuckDB file, schemas bronze/silver/gold (gitignored)
 ├── docs/
 │   ├── design/design-doc.md
 │   └── adr/                 # architecture decision records
@@ -41,19 +39,36 @@ cpg-sales-intelligence/
 | Concern        | Choice                                                              |
 |----------------|---------------------------------------------------------------------|
 | Language       | Python 3.11+                                                        |
-| Lakehouse      | DuckDB (local stand-in for Databricks; medallion bronze/silver/gold)|
+| Lakehouse      | DuckDB single file (local stand-in for Databricks; bronze/silver/gold schemas) |
 | Forecasting    | scikit-learn, statsmodels                                           |
 | LLM            | Anthropic Claude API                                                |
 | API            | FastAPI + Pydantic                                                  |
 | UI             | Streamlit + Plotly                                                  |
 | Packaging / CI | Docker + GitHub Actions                                             |
 
-## Running the test scaffold
+## Quickstart
 
 ```bash
 pip install -r requirements.txt
-pytest
+pip install -e .                 # makes `python -m <package>` work from anywhere
+
+python -m data_gen               # generate raw CSVs       → data/raw/
+python -m ingestion              # load bronze schema      → data/warehouse.duckdb
+python -m transform              # build silver schema     → data/warehouse.duckdb
+pytest                           # run the test suite
 ```
 
+The editable install (`pip install -e .`) is the conventional Python way to
+make `python -m <package>` discover modules under `code/`. If you'd rather
+not install, prepend the import path each time:
+
+```bash
+PYTHONPATH=code python -m ingestion        # macOS / Linux
+$env:PYTHONPATH = "code"; python -m ingestion  # Windows PowerShell
+```
+
+The Docker image already sets `PYTHONPATH=/app/code`, so inside the container
+`python -m <package>` just works.
+
 See `docs/design/design-doc.md` for architecture and `docs/adr/` for the
-recorded decisions.
+recorded decisions (currently ADRs 0001–0004).

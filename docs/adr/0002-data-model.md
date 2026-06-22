@@ -54,6 +54,27 @@ them separately in the UI with a perspective toggle.
 - More data to generate and conform than a single-fact toy. Worth it — the
   forecasting and LLM layers are far more interesting against two facts.
 
+## Silver (2026-06-22)
+
+The cleaning layer materialises typed/conformed facts + dims under
+`silver.*` in `data/warehouse.duckdb`. The data model holds the same shape
+as recorded above, with one addition: `silver.dim_product` carries an
+`UNKNOWN` member whose `list_price` is the AVG of all known list prices, so
+orphan-SKU rows can be priced (with `price_imputed = true` and
+`sku_unknown = true` to keep the data-quality flags honest).
+
+FX is a deliberate simplification at silver: a single time-invariant
+`EUR → USD = 1.0870` is applied to land every monetary measure in USD.
+Real FX fluctuates daily; the extension point — replacing the constant with
+a `silver.dim_fx_daily` joined on `invoice_date` — is recorded in the
+design doc §9 and remains an open ADR-candidate. The current rule preserves
+`currency_orig` on every fact row so any future re-statement can be reproduced.
+
+Non-destructive cleaning: every row removed from a bronze table lands in
+`silver.rejects` with a reason and a JSON payload. Counts reconcile exactly:
+`bronze.invoices == silver.fact_sell_in + silver.rejects` (filtered to
+invoice source).
+
 ## Implementation status (2026-06-22)
 
 The synthetic generator (`code/data_gen/`) materialises both facts as raw

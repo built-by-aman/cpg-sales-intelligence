@@ -259,7 +259,77 @@ channel       →  channel
 Entry points: `from ingestion import build_bronze` or `python -m ingestion`
 (both default to `data/warehouse.duckdb` and `data/raw/`).
 
-## 9. Ops
+## 9. Silver transform (`code/transform`)
+
+Silver is the cleaning layer. It takes bronze (raw VARCHAR with every dirty
+value intact) and produces typed, conformed, deduplicated, **non-destructive**
+facts and dims plus an audit table for every dropped row.
+
+`build_silver()` is idempotent — it drops and recreates the silver schema on
+every call.
+
+### Tables
+
+| Table                   | Purpose                                                   |
+|-------------------------|-----------------------------------------------------------|
+| `silver.dim_product`    | typed; includes an `UNKNOWN` member with `list_price = AVG` so orphan-SKU facts can still join and be priced |
+| `silver.dim_customer`   | typed; name casing standardised (title case)              |
+| `silver.dim_store`      | typed; state canonicalised against `bronze.region_ref`    |
+| `silver.dim_date`       | calendar over the union of fact date ranges               |
+| `silver.fact_sell_in`   | cleaned invoice lines                                     |
+| `silver.fact_sell_out`  | cleaned POS rows                                          |
+| `silver.rejects`        | audit table: rejected row + reason + source               |
+
+### `fact_sell_in` pipeline (in order)
+
+1. **Dedup** — partition by all canonical columns; keep the first
+   `_loaded_at` per partition; the extras land in `silver.rejects` with
+   `reject_reason = 'duplicate'`.
+2. **Date parse** — try `%Y-%m-%d`, then `%d.%m.%Y`, then `%m/%d/%Y`, then
+   `%d/%m/%Y`. For ambiguous slash dates, the parse landing inside the
+   24-month window wins; if both interpretations land in-window, US default
+   (`%m/%d/%Y`) wins; if neither parses at all, the row is rejected with
+   `reject_reason = 'unparseable_date'`.
+3. **Quantity** — null or zero quantity rows are rejected with reason
+   `null_quantity` / `zero_quantity`. **Quantities are never zero-filled** —
+   silent fixes would mask real source-system bugs.
+4. **Price imputation** — null `unit_price` rows are imputed from
+   `dim_product.list_price` (orphan SKUs land on the UNKNOWN row's
+   AVG-derived list price). `price_imputed = true` records the imputation.
+5. **Currency normalisation** — `unit_price_usd = unit_price × FX[currency]`,
+   using a single time-invariant rate (`EUR→USD = 1.0870`). `currency_orig`
+   is kept. The rate is a deliberate simplification — see *Extension points*.
+6. **Orphan SKUs** — SKUs absent from `bronze.product_master` are mapped to
+   the UNKNOWN member of `dim_product`; `sku_unknown = true`.
+7. **Returns** — rows with `quantity < 0` are kept with `is_return = true`;
+   `revenue_usd` for these is naturally negative.
+8. **Quality flags** — a `quality_flags` VARCHAR concatenates the true flag
+   names (e.g. `'price_imputed,is_return'`) for convenience.
+
+### `fact_sell_out` pipeline
+
+Lighter: dedup → reject rows with NULL `units_sold` → type-cast → compute
+`retail_price_usd` and `sellout_revenue_usd` via the same FX constant.
+
+### Reconciliation
+
+```
+bronze.invoices  == silver.fact_sell_in  + silver.rejects WHERE _source_table = 'bronze.invoices'
+bronze.pos_sellout == silver.fact_sell_out + silver.rejects WHERE _source_table = 'bronze.pos_sellout'
+```
+
+Tests assert both equalities exactly.
+
+### FX is a simplification
+
+The single time-invariant `EUR → USD = 1.0870` is the cleanest possible
+silver-layer policy: every row gets a USD figure with one well-known rule.
+Real FX fluctuates daily, and a future ADR may introduce a
+`silver.dim_fx_daily` table joined on `invoice_date` for proper history. The
+seam exists: today the FX value lives in `SilverConfig.fx_eur_to_usd`; a
+daily-rate version replaces that single multiplier with a date-keyed join.
+
+## 10. Ops
 
 - **Docker:** one image. Default `CMD` runs the API. Override `CMD` to launch
   the UI (`streamlit run code/ui/app.py`) or pipeline jobs.
@@ -270,7 +340,7 @@ Entry points: `from ingestion import build_bronze` or `python -m ingestion`
 - **CD:** intentionally left as an extension point. The image is built in CI
   but not pushed; a follow-up ADR will record the deploy target when chosen.
 
-## 10. Extension points
+## 11. Extension points
 
 - **Lakehouse:** swap DuckDB for Spark + Delta. Consumers only know the
   table contract.

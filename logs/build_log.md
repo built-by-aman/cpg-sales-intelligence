@@ -261,3 +261,126 @@ Dirt-preservation checks (raw vs bronze):
    sub-folders remain because their `.gitkeep` files were committed in
    CMD-03 and no current code reads them; removing them is a follow-up
    for the silver-layer commit if anyone wants the layout cleaner.
+
+---
+
+## 2026-06-22 — silver transform (bronze → cleaned/conformed)
+
+**Request:** Build the silver schema — typed, conformed, deduplicated,
+non-destructive. Every dropped row lands in `silver.rejects` with a reason.
+Cleaning is auditable end-to-end; row counts reconcile exactly.
+
+**Files added:**
+
+- `code/transform/config.py` — `SilverConfig` (FX, date window),
+  `STATE_NORMALIZATION` map, `UNKNOWN_SKU` constant.
+- `code/transform/silver.py` — `build_silver(db_path, cfg)` orchestrator
+  plus all builders: dim_product (with UNKNOWN member, AVG list_price),
+  dim_customer (title-cased names), dim_store (states normalised via
+  CASE expression generated from `STATE_NORMALIZATION`), dim_date (built
+  AFTER facts so its range tracks the cleaned data); fact_sell_in
+  (dedup → date parse → qty check → impute/FX/orphan-map/return-flag);
+  fact_sell_out (dedup → null-units reject → type-cast + FX); rejects
+  table with JSON payloads.
+- `code/transform/__init__.py`, `code/transform/__main__.py` — CLI
+  defaulting to `data/warehouse.duckdb`.
+- `code/tests/test_transform.py` — 24 acceptance tests (see ledger below).
+
+**Files updated:**
+
+- `docs/design/design-doc.md` — new §9 "Silver transform" documenting the
+  table list, pipeline steps in order, reconciliation guarantee, and the
+  FX-as-simplification note. Ops + Extension-point sections renumbered.
+- `docs/adr/0002-data-model.md` — new "Silver (2026-06-22)" section
+  recording the UNKNOWN dim member rule and the FX simplification.
+- `README.md` — quickstart now shows `pip install -e .` (and the
+  `PYTHONPATH=code` alternative for each shell), plus the three CLIs in
+  order: `data_gen → ingestion → transform`. Notes Docker sets PYTHONPATH.
+
+**Test result:** `pytest` — `58 passed in 20.99s` (was 34; added 24
+transform tests).
+
+**Cleaning ledger:**
+
+`fact_sell_in`:
+
+| Step                                | Before  | After  | Δ (rejected) |
+|-------------------------------------|---------|--------|--------------|
+| bronze input                        | 14,651  | —      | —            |
+| dedup (`reject_reason=duplicate`)   | 14,651  | 14,364 | -287         |
+| date parse                          | 14,364  | 14,364 | 0 (no unparseable rows in this run) |
+| null quantity (`null_quantity`)     | 14,364  | 14,149 | -215         |
+| zero quantity (`zero_quantity`)     | 14,149  | 13,934 | -215         |
+| **final fact rows**                 | —       | **13,934** | — |
+
+Within the final fact: 700 prices imputed (from `dim_product.list_price`),
+69 orphan SKUs mapped to UNKNOWN, 1,370 EUR rows converted to USD via the
+fixed `EUR→USD = 1.0870` rate, 422 returns flagged (negative `revenue_usd`).
+
+`fact_sell_out`:
+
+| Step                                  | Before   | After   | Δ (rejected) |
+|---------------------------------------|----------|---------|--------------|
+| bronze input                          | 125,424  | —       | —            |
+| dedup (`duplicate`)                   | 125,424  | 124,800 | -624         |
+| null `units_sold` (`null_units_sold`) | 124,800  | 122,304 | -2,496       |
+| **final fact rows**                   | —        | **122,304** | — |
+
+`silver.rejects` breakdown by source · reason:
+
+| Source              | Reason            | Rows  |
+|---------------------|-------------------|-------|
+| bronze.invoices     | duplicate         | 287   |
+| bronze.invoices     | null_quantity     | 215   |
+| bronze.invoices     | zero_quantity     | 215   |
+| bronze.pos_sellout  | duplicate         | 624   |
+| bronze.pos_sellout  | null_units_sold   | 2,496 |
+| **total**           |                   | **3,837** |
+
+**Row accounting reconciles exactly:**
+
+```
+bronze.invoices    (14,651)  = fact_sell_in   (13,934)  + rejects (717)    ✓
+bronze.pos_sellout (125,424) = fact_sell_out  (122,304) + rejects (3,120)  ✓
+```
+
+**Referential integrity (0 unresolved keys on every join):**
+
+```
+fact_sell_in.sku         → dim_product.sku        : 0
+fact_sell_in.store_id    → dim_store.store_id     : 0
+fact_sell_in.customer_id → dim_customer.customer_id: 0
+fact_sell_in.invoice_date → dim_date.date         : 0
+fact_sell_out.sku        → dim_product.sku        : 0
+fact_sell_out.store_id   → dim_store.store_id     : 0
+fact_sell_out.week_start → dim_date.date          : 0
+```
+
+**dim_store states (all 15 canonical, ∈ bronze.region_ref):**
+
+```
+['CA','FL','GA','IL','MA','MI','MO','NC','NY','OH','OR','PA','TX','VA','WA']
+```
+
+`California / calif. / Calif`, `New York / N.Y.`, `Texas / tex.`,
+`Florida / Fla.` all cleaned in place via the CASE expression generated
+from `STATE_NORMALIZATION`.
+
+**Git commit (this run):** see `feat(transform): bronze → silver cleaning, conformed dims + facts + rejects` in `git log`.
+
+**Notes:**
+
+1. **`strptime` vs `try_strptime`:** the first silver build crashed because
+   DuckDB's `strptime` raises on parse failure even when wrapped in
+   `TRY_CAST`. Switched to `try_strptime`, which returns NULL on failure
+   and lets COALESCE choose the next candidate format.
+2. **Orphan + null-price imputation:** initial implementation joined on
+   `bronze.product_master` for imputation, leaving 5 orphan+null-price rows
+   with NULL `unit_price_usd`. Fixed by joining on `silver.dim_product`
+   instead (the UNKNOWN member carries the AVG list price), so every fact
+   row gets a usable USD price while `price_imputed` + `sku_unknown` still
+   honestly flag both the imputation and the orphan status.
+3. **Returns inflation:** raw `returns_flagged` count is 422 (vs the ~429
+   generated). The small loss comes from duplicate-row dedup removing a
+   handful of negative-quantity duplicates, and a few being caught by
+   null/zero-quantity rejects. Test allows the range `[300, 500]`.
