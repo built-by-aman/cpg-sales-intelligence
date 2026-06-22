@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cpg-sales-intelligence"
+version = "0.1.0"
+description = "CPG sales-intelligence skeleton: medallion lakehouse + forecasting + LLM narration."
+requires-python = ">=3.11"
+readme = "README.md"
+
+[tool.setuptools]
+# Code lives under code/, not src/. Treat code/ as the import root.
+package-dir = {"" = "code"}
+
+[tool.setuptools.packages.find]
+where = ["code"]
+exclude = ["tests*"]
+
+[tool.pytest.ini_options]
+# Run pytest from repo root: it discovers tests under code/tests
+# and treats code/ as the import root so packages resolve cleanly.
+testpaths = ["code/tests"]
+pythonpath = ["code"]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["code"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"code/tests/*" = ["B"]
+"**/__init__.py" = ["F401"]
