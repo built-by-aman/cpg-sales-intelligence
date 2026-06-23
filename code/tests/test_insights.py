@@ -247,6 +247,7 @@ def test_answer_question_returns_safe_message_when_guard_rejects(insights_db: Pa
 
 def test_missing_openai_key_raises_friendly_error(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
         get_client()
 
@@ -254,6 +255,7 @@ def test_missing_openai_key_raises_friendly_error(monkeypatch):
 def test_missing_key_does_not_crash_module_import(monkeypatch):
     """Importing insights must not require the key — only USING the LLM does."""
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     import importlib
 
     import insights  # already imported at the top; re-importing is a no-op

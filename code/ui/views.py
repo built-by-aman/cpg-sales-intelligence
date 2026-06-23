@@ -38,7 +38,6 @@ def _api_error(label: str, exc: api_client.APIError) -> None:
 
 
 def render_geo_view(filters: dict[str, Any]) -> None:
-    st.subheader("Sales by geography")
     f = _filters_for(["metric_type", "region", "state", "year"], filters)
     try:
         resp = api_client.sales_by_geo(**f)
@@ -77,7 +76,6 @@ def render_geo_view(filters: dict[str, Any]) -> None:
 
 
 def render_category_view(filters: dict[str, Any]) -> None:
-    st.subheader("Sales by category")
     f = _filters_for(["metric_type", "category", "region", "year"], filters)
     try:
         resp = api_client.sales_by_category(**f)
@@ -112,8 +110,6 @@ def render_category_view(filters: dict[str, Any]) -> None:
 
 
 def render_trend_forecast_view(filters: dict[str, Any]) -> None:
-    st.subheader("Monthly trend + champion forecast")
-
     if not filters.get("category"):
         st.info("Pick a **category** in the sidebar to see the trend + forecast.")
         return
@@ -206,7 +202,6 @@ def _render_same_months_yoy(hist_monthly: pd.DataFrame) -> None:
 
 
 def render_gap_view(filters: dict[str, Any]) -> None:
-    st.subheader("Sell-in vs sell-out (inventory-timing signal)")
     f = _filters_for(["region"], filters)
     try:
         resp = api_client.sales_gap(**f)
@@ -249,7 +244,6 @@ def render_gap_view(filters: dict[str, Any]) -> None:
 
 
 def render_insights_panel(filters: dict[str, Any]) -> None:
-    st.subheader("Narrate trends")
     st.caption("Numbers are computed by the API in SQL; the LLM only narrates.")
 
     if "narrate_result" not in st.session_state:
@@ -272,7 +266,6 @@ def render_insights_panel(filters: dict[str, Any]) -> None:
 
 
 def render_ask_box() -> None:
-    st.subheader("Ask a question")
     st.caption(
         "Text-to-SQL over the gold schema. The query is validated read-only "
         "before running; rejected queries surface the reason."

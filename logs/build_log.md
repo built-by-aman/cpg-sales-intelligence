@@ -1192,3 +1192,41 @@ network — runs in 2.15 s in isolation.
    open subprocesses with `CREATE_NEW_PROCESS_GROUP`; on POSIX we use
    `preexec_fn=os.setsid`. Either way `terminate_process` can send a
    single signal that takes the whole tree down cleanly.
+
+---
+
+## 2026-06-24 — Gemini provider + single-screen UI + friendly LLM errors
+
+**Request:** Wrap up open changes and push to `main`.
+
+**Files changed:**
+
+- `code/insights/client.py` — multi-provider LLM seam. Picks Gemini when
+  `GEMINI_API_KEY` is set (via Google's OpenAI-compatible endpoint at
+  `generativelanguage.googleapis.com/v1beta/openai/`, default model
+  `gemini-flash-lite-latest`), falls back to OpenAI when only
+  `OPENAI_API_KEY` is set. No new SDK — the existing `openai` client
+  speaks both. `DEFAULT_MODEL` retained for back-compat.
+- `code/api/routes_insights.py` — `/insights/narrate` and `/insights/ask`
+  now translate upstream LLM failures (quota, auth, rate limit,
+  connection) into one-line user-facing strings naming the active
+  provider and its billing URL. Narration still returns deterministic
+  `numbers_used` even when the LLM call fails — the prose half degrades,
+  the numeric half stays.
+- `code/ui/app.py` — single-screen layout. Filter bar moved from the
+  sidebar into a sticky bordered container at the top of the page
+  (Streamlit `:has()` CSS finds the container via an invisible marker so
+  it survives Streamlit's CSS-class churn). Tabs removed; sections
+  stacked top-to-bottom. Sensible defaults so every section renders on
+  first paint.
+- `code/ui/views.py` — drop the per-view `st.subheader(...)` calls; the
+  headings now live in `app.py` so the single-screen layout owns
+  section ordering.
+- `code/tests/test_insights.py` — the two "missing key" tests now
+  `delenv` both `OPENAI_API_KEY` and `GEMINI_API_KEY` (previously only
+  `OPENAI_API_KEY`, which let the test silently pass-through when the
+  developer had `GEMINI_API_KEY` set in their shell).
+
+**Test result:** `pytest` — `168 passed in 46.46s`. `ruff check code` clean.
+
+**Git commit (this run):** see `feat(insights,ui): Gemini provider + single-screen UI + friendly LLM error surfacing` in `git log`.
