@@ -1109,3 +1109,86 @@ forecasting       0.63s    → gold.forecast (660 rows) + .forecast_metrics + .f
 4. **No app logic changed.** Strictly packaging + docs + a single
    passthrough test; all 145 pre-existing tests stayed green
    throughout the slice (146th test is the new pipeline smoke).
+
+---
+
+## 2026-06-23 — one-command launcher (`run.py`)
+
+**Request:** Make the project trivially runnable on any device. User
+pastes their OPENAI_API_KEY and runs a single file to get the
+dashboard on localhost. No Docker required.
+
+**Files added:**
+
+- `run.py` — cross-platform launcher at the repo root. Uses
+  `sys.executable` for every subprocess so the user's active venv
+  wins. Features:
+  * `bootstrap_env()` copies `.env.example` → `.env` if missing;
+    warns + interactively offers to paste a key if `OPENAI_API_KEY`
+    is empty.
+  * `--install` runs `pip install -r requirements.txt` +
+    `pip install -e .`.
+  * `ensure_warehouse()` builds `data/warehouse.duckdb` via
+    `python -m pipeline` if missing (or `--rebuild`).
+  * `start_api()` and `start_ui()` spawn uvicorn / streamlit
+    subprocesses; children inherit stdout/stderr so logs stream live.
+  * `wait_for_health()` polls `/health` with a 45 s budget.
+  * Opens the browser at the dashboard URL unless `--no-browser`.
+  * `terminate_process()` cleans up on Ctrl+C — `os.killpg(SIGTERM)`
+    on POSIX, `CTRL_BREAK_EVENT` on Windows; both with a 10 s grace
+    then `kill()`.
+  * `check_required_modules()` fails fast + friendly (prints the
+    missing package + tells the user to run `python run.py --install`).
+  * Flags: `--install`, `--rebuild`, `--no-browser`, `--api-port`,
+    `--ui-port`.
+- `code/tests/test_run_launcher.py` — 22 unit tests. No server is
+  started. Coverage: URL builders (`health_url`, `ui_url`); argparse
+  defaults + every flag; `.env` read / write / replace-existing /
+  append-when-missing / empty-value handling; `bootstrap_env`
+  copies-from-example / creates-empty-when-no-example /
+  noop-when-key-set / writes-pasted-key-interactively /
+  returns-false-when-user-skips; `check_required_modules`
+  passes-when-present / exits-friendly-when-missing;
+  `start_api` / `start_ui` build correct subprocess commands + env
+  (PYTHONPATH, API_BASE_URL); `wait_for_health` returns
+  true-on-200 / false-on-persistent-failure (mocked
+  `urllib.request.urlopen`).
+
+**Files updated:**
+
+- `README.md` — new top section "Quickstart (one command, no Docker)"
+  showing the three-line first-run / repeat-run / key-paste flow.
+  Docker quickstart and the manual local-dev path stay below it.
+  Test count bumped from 146 → 168. Layout diagram now lists `run.py`
+  at the top.
+
+**Test result:** `pytest` — `168 passed in 48.09 s` (was 146; added 22
+launcher tests).
+
+**Launcher smoke — no servers started:**
+
+The test file imports `run.py` directly (after adding the repo root
+to `sys.path` since `run.py` lives above the `code/` pythonpath
+configured in `pyproject.toml`). Every subprocess interaction is
+mocked via `unittest.mock.MagicMock` passed as the `popen=` parameter
+on `start_api` / `start_ui`; the health-check probe is mocked via
+`@patch("run.urllib.request.urlopen")`. No uvicorn, no streamlit, no
+network — runs in 2.15 s in isolation.
+
+**Git commit (this run):** see `feat(deploy): one-command run.py launcher + quickstart README` in `git log`.
+
+**Notes:**
+
+1. **Helpers take Path / Popen / input_fn parameters.** Every helper
+   that touches the filesystem, subprocess, or stdin accepts a
+   parameter override (`env_file=`, `popen=`, `input_fn=`). That's the
+   single reason 22 unit tests can cover the full launcher without a
+   single side effect.
+2. **`bootstrap_env(interactive=sys.stdin.isatty())`** at the call
+   site. In CI / non-tty contexts the interactive paste prompt is
+   suppressed (a `SystemExit` from `input()` would otherwise break a
+   piped run).
+3. **`_popen_kwargs()` is the cross-platform seam.** On Windows we
+   open subprocesses with `CREATE_NEW_PROCESS_GROUP`; on POSIX we use
+   `preexec_fn=os.setsid`. Either way `terminate_process` can send a
+   single signal that takes the whole tree down cleanly.

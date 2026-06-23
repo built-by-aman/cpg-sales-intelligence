@@ -4,18 +4,55 @@ CPG sales-intelligence skeleton — a medallion lakehouse over DuckDB feeding a
 forecasting engine and an LLM-narrated analytics surface, exposed through a thin
 FastAPI service and a Streamlit dashboard.
 
-## Quickstart — clone to running in three commands
+## Quickstart (one command, no Docker)
+
+Python 3.11+ required. From a fresh clone:
+
+```bash
+git clone <this-repo> && cd cpg-sales-intelligence
+
+# first run — installs deps, builds the warehouse, then launches API + UI
+python run.py --install
+
+# thereafter, just:
+python run.py
+```
+
+`run.py` bootstraps `.env` from `.env.example`, installs deps (with
+`--install`), builds `data/warehouse.duckdb` if missing, starts the API
+on `:8000` + the dashboard on `:8501`, polls `/health` until the API is
+up, and opens your browser at the dashboard. Ctrl+C tears both
+processes down cleanly.
+
+For the **Narrate** and **Ask** dashboard tabs you'll need an OpenAI
+key — open `.env` and paste your key into `OPENAI_API_KEY=`. Every
+other tab (sales / forecast / gap) works without it. `.env` is
+gitignored; `.env.example` is the committed template.
+
+Flags:
+
+```
+python run.py --install        # first run: pip install -r requirements.txt + pip install -e .
+python run.py --rebuild        # force-rebuild data/warehouse.duckdb
+python run.py --no-browser     # don't auto-open the dashboard
+python run.py --api-port 9000 --ui-port 9501
+```
+
+If `python run.py` complains about missing deps, it'll tell you exactly
+which package and remind you to run `python run.py --install`.
+
+Then open:
+
+- **Streamlit UI:**  http://localhost:8501
+- **OpenAPI / Swagger:** http://localhost:8000/docs
+
+## Quickstart (Docker)
 
 ```bash
 git clone <this-repo> && cd cpg-sales-intelligence
 cp .env.example .env             # then edit .env and paste your OPENAI_API_KEY
 docker compose up --build
 ```
-
-Then open:
-
-- **Streamlit UI:**  http://localhost:8501
-- **OpenAPI / Swagger:** http://localhost:8000/docs
 
 `docker compose up` brings up three services backed by one shared
 `warehouse` volume:
@@ -26,10 +63,7 @@ Then open:
 | `api`      | starts after `pipeline` succeeds — uvicorn on `:8000`, mounts the warehouse volume **read-only** |
 | `ui`       | starts after `api` is healthy — Streamlit on `:8501`, points at `http://api:8000` over the compose network |
 
-`OPENAI_API_KEY` is only consumed by `api`'s `/insights/*` routes; the
-pipeline and the dashboard's other tabs work without it.
-
-## Local-dev path (without docker)
+## Local-dev path (manual, without `run.py` or Docker)
 
 ```bash
 pip install -r requirements.txt
@@ -43,24 +77,23 @@ uvicorn api.app:app --host 0.0.0.0 --port 8000
 # Terminal B
 streamlit run code/ui/app.py
 
-pytest                           # run the test suite (146 tests; LLM is mocked, no live calls)
+pytest                           # run the test suite (168 tests; LLM is mocked, no live calls)
 ```
 
 `OPENAI_API_KEY` is only required by `python -m insights …` and the
 `/insights/*` API routes — the data pipeline, forecasting, sales endpoints,
 and the entire test suite (LLM calls are mocked) work without it.
-`.env` is gitignored; `.env.example` is the committed template.
 
 If `python -m <package>` complains "No module named X" from the editable
 install path, the conventional alternative is to prepend `PYTHONPATH=code`
 (macOS / Linux) or `$env:PYTHONPATH = "code"` (Windows PowerShell). The
-Docker image sets `PYTHONPATH=/app/code`, so `python -m <package>` just
-works inside the container.
+Docker image and `run.py` both set `PYTHONPATH` for you.
 
 ## Layout
 
 ```
 cpg-sales-intelligence/
+├── run.py                   # one-command launcher (no Docker)
 ├── code/                    # Python source (import root)
 │   ├── pipeline/            # end-to-end orchestrator (python -m pipeline)
 │   ├── data_gen/            # synthetic CPG data generator → data/raw/
