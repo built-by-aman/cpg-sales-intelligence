@@ -329,7 +329,43 @@ Real FX fluctuates daily, and a future ADR may introduce a
 seam exists: today the FX value lives in `SilverConfig.fx_eur_to_usd`; a
 daily-rate version replaces that single multiplier with a date-keyed join.
 
-## 10. Ops
+## 10. Gold marts (`code/transform/gold.py`)
+
+Gold is the business-ready layer. Five marts the API and dashboard query
+directly. All built by joining silver to its dims — no further cleaning,
+no new business logic. Returns flow through naturally (negative
+`revenue_usd` in sell-in), so monthly / yearly aggregates are NET.
+
+`build_gold()` is idempotent — drops and recreates the gold schema each call.
+
+| Mart                     | Grain                                          | Use case                                |
+|--------------------------|------------------------------------------------|-----------------------------------------|
+| `gold.fact_sales`        | invoice line (denormalised)                    | ad-hoc drill-down for the LLM and BI    |
+| `gold.sales_by_geo`      | metric_type × region × state × year × month    | maps + state-level reporting            |
+| `gold.sales_by_category` | metric_type × category × sub_cat × region × month | category mix + share-of-shelf       |
+| `gold.sales_yoy`         | metric_type × state × year                     | YoY headline                            |
+| `gold.sellin_vs_sellout` | region × year × month                          | channel inventory build-up / depletion  |
+
+**`metric_type` axis.** `sales_by_geo` and `sales_by_category` carry both
+sell-in and sell-out under a single `metric_type ∈ {sell_in, sell_out}`
+column rather than as separate marts. The dashboard's perspective toggle
+just rewrites a SQL filter — same shape on both sides.
+
+**YoY semantics.** `prior_year_revenue_usd` is the same `(metric_type,
+state)` annual revenue lagged by one year; `yoy_pct` is the **ratio**
+`(current - prior) / prior`. Both NULL for the earliest year on record.
+
+**`sellin_vs_sellout`.** `gap_units = sell_in_units - sell_out_units` and
+`ratio = sell_out_units / sell_in_units`. The cumulative ratio sits in
+[0.85, 1.05] (units conserve over the window — channel inventory cannot
+build forever) while monthly ratios swing above and below 1.0 (the
+inventory-timing signal).
+
+**Reconciliation contract.** Gold rolls up silver — no new numbers are
+invented. Tests assert exact equality of revenue + unit totals between
+silver facts and the corresponding `metric_type` slice of the gold marts.
+
+## 11. Ops
 
 - **Docker:** one image. Default `CMD` runs the API. Override `CMD` to launch
   the UI (`streamlit run code/ui/app.py`) or pipeline jobs.
@@ -340,7 +376,7 @@ daily-rate version replaces that single multiplier with a date-keyed join.
 - **CD:** intentionally left as an extension point. The image is built in CI
   but not pushed; a follow-up ADR will record the deploy target when chosen.
 
-## 11. Extension points
+## 12. Extension points
 
 - **Lakehouse:** swap DuckDB for Spark + Delta. Consumers only know the
   table contract.

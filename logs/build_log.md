@@ -384,3 +384,102 @@ from `STATE_NORMALIZATION`.
    generated). The small loss comes from duplicate-row dedup removing a
    handful of negative-quantity duplicates, and a few being caught by
    null/zero-quantity rejects. Test allows the range `[300, 500]`.
+
+---
+
+## 2026-06-23 — gold marts (silver → business-ready)
+
+**Request:** Build the gold schema — five marts (`fact_sales`,
+`sales_by_geo`, `sales_by_category`, `sales_yoy`, `sellin_vs_sellout`) the
+API and dashboard query directly. Built entirely by joining silver to its
+dims; no new business logic, returns net through naturally.
+
+**Files added:**
+
+- `code/transform/gold.py` — `build_gold(db_path)`. Drops + recreates the
+  `gold` schema (idempotent). Builds the five marts as ordered DuckDB SQL
+  `CREATE TABLE AS SELECT` statements:
+  * `gold.fact_sales` — denormalised JOIN of fact_sell_in × all silver dims.
+  * `gold.sales_by_geo` — UNION ALL of sell_in + sell_out aggregated at
+    `(region, state, year, month)` under a `metric_type` column.
+  * `gold.sales_by_category` — same shape with `(category, sub_category)`.
+  * `gold.sales_yoy` — `LAG()` over `(metric_type, state)` ordered by year,
+    with `yoy_pct = (rev - prior)/prior` (NULL when prior is NULL/0).
+  * `gold.sellin_vs_sellout` — FULL OUTER JOIN of sell_in vs sell_out unit
+    aggregates at `(region, year, month)`, with `gap_units` and `ratio`.
+- `code/tests/test_gold.py` — 20 acceptance tests (see below).
+
+**Files updated:**
+
+- `code/transform/__init__.py` — re-exports `build_gold` and `GOLD_TABLES`.
+- `code/transform/__main__.py` — added `--layer silver|gold|all` arg
+  (default `all`); `python -m transform` now runs silver then gold by default.
+- `docs/design/design-doc.md` — new §10 "Gold marts" documenting the mart
+  table, the single `metric_type` axis convention, YoY semantics, the
+  `sellin_vs_sellout` conservation contract, and the reconciliation
+  guarantee. Ops + Extension-points sections renumbered.
+- `docs/adr/0002-data-model.md` — new "Gold (2026-06-23)" section.
+
+**Test result:** `pytest` — `78 passed in 24.76s` (was 58; added 20 gold tests).
+
+**Gold mart counts:**
+
+| Mart                       | Rows    |
+|----------------------------|---------|
+| `gold.fact_sales`          | 13,934  |
+| `gold.sales_by_geo`        | 720     |
+| `gold.sales_by_category`   | 4,853   |
+| `gold.sales_yoy`           | 90      |
+| `gold.sellin_vs_sellout`   | 120     |
+
+Shape checks: 15 states × 24 months × 2 metrics = 720 (sales_by_geo) ✓;
+5 categories × 4 sub-cats × 5 regions × 24 months × 2 metrics ≈ 4,800
+(sales_by_category, actual 4,853 with a few region-period gaps); 15 states
+× 3 calendar years × 2 metrics = 90 (sales_yoy) ✓; 5 regions × 24 months =
+120 (sellin_vs_sellout) ✓.
+
+**Reconciliation against silver (diff = 0.00 everywhere):**
+
+| Check                                                    | silver        | gold          | diff |
+|----------------------------------------------------------|---------------|---------------|------|
+| sell_in revenue  · silver vs sales_by_geo                |   1,114,380.49 |   1,114,380.49 | 0.00 |
+| sell_in revenue  · silver vs sales_by_category           |   1,114,380.49 |   1,114,380.49 | 0.00 |
+| sell_out revenue · silver vs sales_by_geo                |   1,750,036.21 |   1,750,036.21 | 0.00 |
+| sell_out revenue · silver vs sales_by_category           |   1,750,036.21 |   1,750,036.21 | 0.00 |
+| sell_in units    · silver vs sales_by_geo                |     178,859.00 |     178,859.00 | 0.00 |
+| sell_out units   · silver vs sales_by_geo                |     175,321.00 |     175,321.00 | 0.00 |
+
+**YoY sample (state = CA, all metrics × years):**
+
+| metric   | year | revenue    | prior_year_revenue | yoy_pct  |
+|----------|------|------------|--------------------|----------|
+| sell_in  | 2024 |  23,018.64 | NULL               | NULL     |
+| sell_in  | 2025 |  42,164.85 |  23,018.64         | +83.18%  |
+| sell_in  | 2026 |  17,858.63 |  42,164.85         | −57.65%  |
+| sell_out | 2024 |  37,632.83 | NULL               | NULL     |
+| sell_out | 2025 |  67,383.19 |  37,632.83         | +79.05%  |
+| sell_out | 2026 |  27,826.71 |  67,383.19         | −58.70%  |
+
+(2024 and 2026 are partial years — data starts 2024-06 and ends 2026-05 —
+so the YoY arithmetic looks dramatic but is mathematically correct.
+`yoy_pct` is stored as a ratio; the table shows it as a percent.)
+
+**`sellin_vs_sellout` sample (gap fluctuates both directions):**
+
+| region   | year | month | sell_in | sell_out | gap   | ratio |
+|----------|------|-------|---------|----------|-------|-------|
+| Central  | 2025 | 7     | 1,186   | 1,278    | −92   | 1.078 |
+| North    | 2024 | 12    | 1,979   | 1,813    | +166  | 0.916 |
+| West     | 2025 | 1     | 908     | 930      | −22   | 1.024 |
+| West     | 2025 | 6     | 1,489   | 1,331    | +158  | 0.894 |
+| West     | 2025 | 12    | 1,309   | 1,155    | +154  | 0.882 |
+
+Cumulative across all region-months: sell_in_units = 178,859;
+sell_out_units = 175,321; **ratio = 0.9802** (within the [0.85, 1.05]
+conservation band).
+
+**Git commit (this run):** see `feat(transform): gold marts (fact_sales, by_geo, by_category, yoy, sellin_vs_sellout)` in `git log`.
+
+**Notes:** no new build errors this run. The whole pipeline (raw → bronze
+→ silver → gold) takes ~12 s end-to-end on this machine — well under the
+"re-run on a laptop" target.

@@ -75,6 +75,30 @@ Non-destructive cleaning: every row removed from a bronze table lands in
 `bronze.invoices == silver.fact_sell_in + silver.rejects` (filtered to
 invoice source).
 
+## Gold (2026-06-23)
+
+Five marts under `gold.*` in `data/warehouse.duckdb`, all built by joining
+silver to its dims:
+
+- `gold.fact_sales` — denormalised sell-in at line grain (every dim
+  attribute flattened in for ad-hoc drill-down).
+- `gold.sales_by_geo` and `gold.sales_by_category` — `(metric_type, …,
+  year, month)` rollups carrying **both** `sell_in` and `sell_out` under
+  one `metric_type ∈ {sell_in, sell_out}` axis. The dashboard's
+  perspective toggle is a SQL filter, not a different mart.
+- `gold.sales_yoy` — `(metric_type, state, year)` with prior-year revenue
+  via `LAG` and a `yoy_pct` ratio (NULL for the earliest year).
+- `gold.sellin_vs_sellout` — `(region, year, month)` with `sell_in_units`,
+  `sell_out_units`, `gap_units`, `ratio`. The cumulative ratio sits near
+  the conservation target while monthly ratios swing both ways — the
+  inventory-timing signal first surfaced by the generator fix in CMD-05.
+
+**Reconciliation contract.** Gold invents no numbers. Tests assert exact
+equality of revenue + unit totals between each silver fact and the
+corresponding `metric_type` slice of the gold marts — both for
+`sales_by_geo` and for `sales_by_category`. Returns flow through naturally
+in `sell_in` (negative `revenue_usd`); aggregates are net.
+
 ## Implementation status (2026-06-22)
 
 The synthetic generator (`code/data_gen/`) materialises both facts as raw
