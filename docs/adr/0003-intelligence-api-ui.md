@@ -139,6 +139,34 @@ points on the table.
   land, they all write into `gold.forecast` with a new `model` value,
   and `gold.forecast_champion` re-derives without any consumer change.
 
+## API implementation note (2026-06-23)
+
+The `code/api/` slice is now live — FastAPI, runnable via
+`uvicorn api.app:app` or `python -m api`. Eight routes:
+`GET /health`, `GET /sales/{by-geo,by-category,yoy,gap}`,
+`GET /forecast`, `POST /insights/{narrate,ask}`. `/docs` renders the
+auto-generated Swagger UI.
+
+**Architecture mapping to this ADR.**
+
+- Routers (`code/api/routes_*.py`) are thin: query parameters in,
+  service functions called, Pydantic envelopes out. No business logic.
+- Service layer (`code/api/services.py`) is pure functions over DuckDB
+  with parameterised WHERE clauses (`(CAST(? AS …) IS NULL OR col = ?)`)
+  — never string-interpolated values.
+- The forecaster and insights modules are **imported** by the route
+  layer, not subprocesses (matches the ADR contract).
+- DuckDB connections are opened **read-only** for every request and
+  closed in a `finally` — the API is physically incapable of writing
+  to the warehouse.
+
+**Dependency injection.** `code/api/deps.py` exposes `get_db_path` and
+`get_chat_fn`. Tests override both via `app.dependency_overrides`. CI
+runs 13 FastAPI TestClient tests with zero live OpenAI calls.
+
+**CORS** is wide-open for local + Streamlit-UI use; production
+deployments tighten `allow_origins`.
+
 ## Insights implementation note (2026-06-23)
 
 The `insights/` slice is now live. It ships exactly two public functions:

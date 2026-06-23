@@ -505,7 +505,59 @@ never auto-run.
 `monkeypatch.delenv("OPENAI_API_KEY")` between tests and assert the
 friendly `RuntimeError` (no traceback from inside the OpenAI SDK).
 
-## 13. Ops
+## 13. API (`code/api`, FastAPI)
+
+The API is **thin**: routers parse query params, services do the read,
+Pydantic shapes the response. No business logic in any route. The
+forecaster and insights modules are **imported**, not subprocesses.
+
+### Endpoints
+
+| Method | Path                    | Purpose                                                |
+|--------|-------------------------|--------------------------------------------------------|
+| GET    | `/health`               | liveness probe                                         |
+| GET    | `/sales/by-geo`         | `gold.sales_by_geo` rows (filterable)                  |
+| GET    | `/sales/by-category`    | `gold.sales_by_category` rows                          |
+| GET    | `/sales/yoy`            | `gold.sales_yoy` rows                                  |
+| GET    | `/sales/gap`            | `gold.sellin_vs_sellout` rows                          |
+| GET    | `/forecast`             | `gold.forecast_champion` (champion per series)         |
+| POST   | `/insights/narrate`     | `summarize_trends(filters)` → `{prose, numbers_used}`  |
+| POST   | `/insights/ask`         | `answer_question(question)` → `{generated_sql, rows, answer, guard_reason}` |
+
+All `/sales/*` and `/forecast` queries use `(CAST(? AS …) IS NULL OR col = ?)`
+parameterised WHERE clauses — values are never interpolated into the SQL
+string. Every DuckDB connection opens `read_only=True` and is closed in a
+`finally`.
+
+### Dependency injection seams (`code/api/deps.py`)
+
+- `get_db_path()` — the warehouse location. Tests override with
+  `app.dependency_overrides[get_db_path] = lambda: tmp_db`.
+- `get_chat_fn()` — the LLM `chat()` function. Tests override with a
+  stub closure. CI never makes a network call.
+
+This is why FastAPI was the right framework choice over a homegrown
+HTTP wrapper: `app.dependency_overrides` gives us per-test seams without
+monkeypatching module globals.
+
+### CORS
+
+`CORSMiddleware` allows `*` origins for the Streamlit UI (and local
+development). Production deployments should tighten `allow_origins` to
+the actual UI host.
+
+### Boot
+
+```
+uvicorn api.app:app --host 0.0.0.0 --port 8000
+# or, equivalently:
+python -m api --host 0.0.0.0 --port 8000
+```
+
+`/docs` renders the auto-generated Swagger UI; `/openapi.json` is the
+machine-readable spec.
+
+## 14. Ops
 
 - **Docker:** one image. Default `CMD` runs the API. Override `CMD` to launch
   the UI (`streamlit run code/ui/app.py`) or pipeline jobs.
@@ -516,7 +568,7 @@ friendly `RuntimeError` (no traceback from inside the OpenAI SDK).
 - **CD:** intentionally left as an extension point. The image is built in CI
   but not pushed; a follow-up ADR will record the deploy target when chosen.
 
-## 14. Extension points
+## 15. Extension points
 
 - **Lakehouse:** swap DuckDB for Spark + Delta. Consumers only know the
   table contract.

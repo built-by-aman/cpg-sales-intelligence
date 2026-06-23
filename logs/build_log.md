@@ -782,3 +782,107 @@ keyword: DROP. Please try rephrasing."`.
    the original choice (historical); ADR 0003's Revision (CMD-09) and
    the insights code make OpenAI the live provider. Keeping anthropic
    in requirements.txt would be misleading.
+
+---
+
+## 2026-06-23 — FastAPI service (`code/api/`)
+
+**Request:** Build the HTTP API in `code/api/` — thin routers over
+gold + forecast + insights. CORS for the Streamlit UI. Auto `/docs`.
+All `/insights/*` tests must mock the LLM.
+
+**Files added (under `code/api/`):**
+
+- `app.py`           FastAPI factory + CORS middleware + router
+                     registration. Exports module-level `app`.
+- `deps.py`          `get_db_path()` / `get_chat_fn()` — the two seams
+                     tests override via `app.dependency_overrides`.
+- `db.py`            `read_only_connection(db_path)` context manager;
+                     `df_to_records(df)` that round-trips through pandas'
+                     `to_json` to render NaN as `null` and convert
+                     numpy / Decimal / Timestamp to native Python.
+- `models.py`        Pydantic request + response models. `_Envelope`
+                     `{count: int, rows: list[dict]}` shared across the
+                     read endpoints; `NarrateRequest/Response`,
+                     `AskRequest/Response` for insights.
+- `services.py`      Pure functions over DuckDB. Every WHERE clause
+                     parameterised via `(CAST(? AS …) IS NULL OR col = ?)`.
+                     Five service functions: `get_sales_by_geo`,
+                     `get_sales_by_category`, `get_sales_yoy`,
+                     `get_sales_gap`, `get_forecast`.
+- `routes_health.py` `GET /health` → `{"status": "ok"}`.
+- `routes_sales.py`  `/sales/{by-geo,by-category,yoy,gap}` + `/forecast`.
+                     Routes are 1-line: parse query → service → envelope.
+- `routes_insights.py` `POST /insights/{narrate,ask}` calling
+                       `summarize_trends` / `answer_question` with the
+                       injected `chat_fn`.
+- `__init__.py`, `__main__.py` — re-exports + uvicorn CLI launcher.
+
+**Tests (13 new in `code/tests/test_api.py`, all via TestClient):**
+
+- `/health` returns 200 + `{"status": "ok"}`.
+- `/docs` renders (200); `/openapi.json` advertises all 8 expected paths.
+- `/sales/by-geo`: row shape + filters honored.
+- `/sales/by-geo` total reconciles against a direct
+  `SELECT SUM(revenue_usd) FROM gold.sales_by_geo` (diff < 0.01).
+- `/sales/by-category`, `/sales/yoy`, `/sales/gap`: row shape + earliest
+  year carries NULL prior in YoY + region filter honored.
+- `/forecast`: returns FORECAST_HORIZON=6 rows with one champion model
+  per series; UNKNOWN category absent.
+- `/insights/narrate`: stub `chat_fn` injected via
+  `app.dependency_overrides[get_chat_fn]`; asserts exactly one LLM call
+  and the JSON numbers reach the user message.
+- `/insights/ask` end-to-end: two-call stub (SQL → guard → DuckDB →
+  phrased answer); auto-LIMIT appended; both LLM calls happen.
+- `/insights/ask` unsafe path: stub returns `DROP TABLE`; route returns
+  `rows=[]`, populates `guard_reason`, makes only one chat call.
+
+**Files updated:**
+
+- `pyproject.toml` — `B008` added to the per-file-ignores for
+  `code/api/routes_*.py`. FastAPI's `Depends(...)` and `Query(...)` in
+  argument defaults are the framework contract, not the bug B008
+  warns about.
+- `docs/design/design-doc.md` — new §13 'API' documenting the eight
+  endpoints, the parameterised-SQL contract, the read-only DB rule,
+  the dependency injection seams, CORS, and the uvicorn boot command.
+  Ops + Extension-points sections renumbered to §14, §15.
+- `docs/adr/0003-intelligence-api-ui.md` — new 'API implementation
+  note (2026-06-23)' section confirming the architecture matches the
+  ADR contract (thin routers, imported modules, read-only DB,
+  dependency-injection seams for tests).
+- `README.md` — quickstart adds `uvicorn api.app:app` and
+  `python -m api` to the boot sequence; bumped the test count from
+  "116 tests" to "129 tests".
+
+**Test result:** `pytest` — `129 passed in 40.74s` (was 116; added 13
+API tests).
+
+**OpenAPI route count:** 8 application paths (`/health`,
+`/sales/by-geo`, `/sales/by-category`, `/sales/yoy`, `/sales/gap`,
+`/forecast`, `/insights/narrate`, `/insights/ask`); plus `/docs`,
+`/docs/oauth2-redirect`, `/redoc`, `/openapi.json` from FastAPI.
+
+**`/sales/by-geo` reconciliation:** API total for
+`metric_type='sell_in'` matches `SUM(revenue_usd) FROM gold.sales_by_geo
+WHERE metric_type='sell_in'` to 4 decimals — asserted in
+`test_sales_by_geo_reconciles_against_direct_gold_total`.
+
+**Git commit (this run):** see `feat(api): FastAPI endpoints for sales, forecast, insights` in `git log`.
+
+**Notes:**
+
+1. **B008 vs framework contract.** Ruff's `B008` rule ("don't call
+   functions in argument defaults") flagged every `Depends(...)` and
+   `Query(...)` in the route signatures. That IS the FastAPI contract
+   (the framework introspects argument defaults to wire dependency
+   resolution); suppressing the rule for `code/api/routes_*.py` is the
+   right call, not changing the routes.
+2. **`forecast_month` JSON serialisation.** Pandas `.to_json(date_format='iso')`
+   emits dates as `"2026-06-01T00:00:00.000"`. That's structurally
+   correct ISO 8601 but cosmetically noisy for a date-only column.
+   Acceptable for v0.1 — a future date-only formatter is an open
+   Extension point.
+3. **`tmp_path_factory.mktemp` for the test DB.** Building the full
+   pipeline + forecast inside a `session`-scoped fixture takes ~7s
+   once; all 13 API tests share that warehouse via `dependency_overrides`.

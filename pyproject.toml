@@ -36,3 +36,7 @@ ignore = ["E501"]
 [tool.ruff.lint.per-file-ignores]
 "code/tests/*" = ["B"]
 "**/__init__.py" = ["F401"]
+# FastAPI's idiomatic dependency injection uses `Depends(...)` and
+# `Query(...)` in argument defaults — that's the framework contract, not
+# the bug B008 was written to catch.
+"code/api/routes_*.py" = ["B008"]

@@ -62,7 +62,11 @@ python -m forecasting            # backtest + write gold.forecast(_metrics) + .f
 python -m insights summarize --region West --metric sell_in
 python -m insights ask "Which region had the most sell-out revenue in 2025?"
 
-pytest                           # run the test suite (116 tests; LLM is mocked, no live calls)
+# HTTP API (open /docs in a browser for Swagger UI)
+uvicorn api.app:app --host 0.0.0.0 --port 8000
+# or: python -m api --host 0.0.0.0 --port 8000
+
+pytest                           # run the test suite (129 tests; LLM is mocked, no live calls)
 ```
 
 `OPENAI_API_KEY` is required only by `python -m insights …` — the data
