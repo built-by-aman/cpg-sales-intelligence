@@ -66,7 +66,12 @@ python -m insights ask "Which region had the most sell-out revenue in 2025?"
 uvicorn api.app:app --host 0.0.0.0 --port 8000
 # or: python -m api --host 0.0.0.0 --port 8000
 
-pytest                           # run the test suite (129 tests; LLM is mocked, no live calls)
+# Streamlit dashboard (in another terminal — needs the API running)
+streamlit run code/ui/app.py
+# API_BASE_URL env override:  API_BASE_URL=http://host:8000 streamlit run code/ui/app.py
+# docker-compose to start both will land next.
+
+pytest                           # run the test suite (145 tests; LLM is mocked, no live calls)
 ```
 
 `OPENAI_API_KEY` is required only by `python -m insights …` — the data

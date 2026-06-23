@@ -139,6 +139,48 @@ points on the table.
   land, they all write into `gold.forecast` with a new `model` value,
   and `gold.forecast_champion` re-derives without any consumer change.
 
+## UI implementation note (2026-06-23)
+
+The Streamlit dashboard is live at `code/ui/`. Boot with:
+
+```
+streamlit run code/ui/app.py
+```
+
+`API_BASE_URL` (default `http://localhost:8000`) is read from the
+environment, so the same artefact runs locally, in docker-compose, and
+against a deployed API.
+
+**Six views, all driven by a shared sidebar filter bar** (`metric_type`,
+`region`, `state`, `category`, `year`):
+
+- **Geo** — choropleth + bar of revenue by state (`/sales/by-geo`).
+- **Category** — bars of revenue by category + sub-category
+  (`/sales/by-category`).
+- **Trend + Forecast** — line chart of monthly history extended by the
+  champion forecast (`/sales/by-category` + `/forecast`); plus a
+  **same-months YoY** sub-chart that compares only the months present
+  in the latest year against the prior year — guards against partial
+  calendar years (e.g. 2026 only running through May) making the
+  headline look catastrophic.
+- **Sell-in vs Sell-out** — the inventory-timing signal (`/sales/gap`).
+- **Narrate** — `POST /insights/narrate`; renders prose plus the
+  `numbers_used` JSON in an expander for transparency.
+- **Ask** — `POST /insights/ask`; renders the phrased answer, the
+  returned rows as a table, the `generated_sql` in an expander, and
+  the `guard_reason` warning when the query was rejected.
+
+**Thin client.** No DuckDB access, no LLM calls — the UI is verified in
+CI without a running server: 16 tests in `code/tests/test_ui.py` mock
+`requests.get` / `requests.post` to assert every wrapper hits the right
+URL with the right params, strips `None`-valued filters, raises
+`APIError` on network / non-2xx, and that view helpers shape data
+correctly.
+
+**API down.** Startup calls `/health`; on failure the UI shows a
+friendly message pointing at the missing service and `st.stop()`s —
+never a stack trace.
+
 ## API implementation note (2026-06-23)
 
 The `code/api/` slice is now live — FastAPI, runnable via

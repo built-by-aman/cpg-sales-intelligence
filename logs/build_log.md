@@ -886,3 +886,127 @@ WHERE metric_type='sell_in'` to 4 decimals — asserted in
 3. **`tmp_path_factory.mktemp` for the test DB.** Building the full
    pipeline + forecast inside a `session`-scoped fixture takes ~7s
    once; all 13 API tests share that warehouse via `dependency_overrides`.
+
+---
+
+## 2026-06-23 — Streamlit UI (`code/ui/`)
+
+**Request:** Build the dashboard at `code/ui/` as a **thin HTTP client**
+over the FastAPI service. Sidebar filter bar drives six views (geo,
+category, trend+forecast, gap, narrate, ask). API base URL from env. No
+DuckDB, no LLM, no business logic in this process. CI tests mock
+requests; no live server needed.
+
+**Files added (under `code/ui/`):**
+
+- `config.py`     `API_BASE_URL` (default `http://localhost:8000`) +
+                  `REQUEST_TIMEOUT_SECONDS` from env.
+- `api_client.py` One typed wrapper per endpoint via `requests`. Drops
+                  `None`-valued filters before issuing the call (server
+                  only sees what the user picked). Raises `APIError`
+                  on network failure / non-2xx so views render a
+                  friendly message instead of a stack trace.
+- `views.py`      Six view renderers + helpers (`_filters_for` picks
+                  only the keys an endpoint accepts; `_rows_or_empty`
+                  shapes the API rows into a DataFrame; `_api_error`
+                  is the one place errors land in the UI).
+- `app.py`        Streamlit entry. Sets page config, runs `/health` at
+                  startup (friendly stop on failure), sidebar filter
+                  bar, six tabs. Includes a `sys.path` fixup so
+                  `streamlit run code/ui/app.py` works without
+                  `pip install -e .`.
+- `__init__.py`   Re-exports the public surface for the test suite.
+
+**View → endpoint mapping:**
+
+| Tab                  | Endpoint(s)                                            |
+|----------------------|--------------------------------------------------------|
+| Geo                  | `GET /sales/by-geo`                                    |
+| Category             | `GET /sales/by-category`                               |
+| Trend + Forecast     | `GET /sales/by-category` + `GET /forecast` (champion)  |
+| Sell-in vs Sell-out  | `GET /sales/gap`                                       |
+| Narrate              | `POST /insights/narrate`                               |
+| Ask                  | `POST /insights/ask`                                   |
+
+**Filter propagation example.** Toggling the sidebar `metric_type` radio
+from `sell_in` to `sell_out` triggers a Streamlit rerun. Each view
+rebuilds its filter subset via `_filters_for(["metric_type", …],
+sidebar_filters)`, calls its API endpoint with the new `metric_type`
+parameter, gets fresh rows, redraws its Plotly chart. No caching layer
+sits between widget and request — the API is the source of truth and
+the WHERE clauses there honour the new filter on the same DuckDB query.
+
+**Tests (16 new in `code/tests/test_ui.py`, no server needed):**
+
+- module import smoke (catches syntax / import-graph regressions).
+- `_drop_none` strips `None` + empty strings.
+- Per-endpoint URL + params assertions for `sales_by_geo`,
+  `sales_by_category`, `sales_yoy`, `sales_gap`, `forecast`, `health`.
+- POST envelopes: `narrate` posts `{"filters": …}`; `ask` posts
+  `{"question": …}`.
+- Error handling: `ConnectionError`, `HTTPError`, `Timeout` all raise
+  `APIError` with the path in the message — no stack trace leaks to
+  the UI.
+- View helpers: `_filters_for` picks only requested keys + drops None;
+  `_rows_or_empty` handles empty + populated cases.
+
+All `requests` calls are patched via `unittest.mock.patch(
+"ui.api_client.requests.get|post")` — no real HTTP, no live server, no
+new test deps.
+
+**Files updated:**
+
+- `requirements.txt` — added `requests==2.32.3` (Streamlit + the UI
+  client both use it).
+- `docs/design/design-doc.md` — new §14 'UI' covering the six views,
+  the endpoint mapping, the same-months YoY guard against partial
+  calendar years, the graceful API-down path, and the test strategy.
+  Ops + Extension-points renumbered to §15, §16.
+- `docs/adr/0003-intelligence-api-ui.md` — new 'UI implementation
+  note (2026-06-23)' confirming the architecture matches the ADR:
+  thin client, all numbers via API, mocked-requests CI tests.
+- `README.md` — quickstart adds `streamlit run code/ui/app.py` after
+  the API line and notes the upcoming docker-compose. Test count
+  bumped from 129 to 145.
+
+**Test result:** `pytest` — `145 passed in 43.20s` (was 129; added 16
+UI tests).
+
+**Boot sequence (manually verified):**
+
+```
+# Terminal A
+uvicorn api.app:app --host 0.0.0.0 --port 8000     # → :8000/docs renders
+
+# Terminal B
+streamlit run code/ui/app.py                       # → :8501, sidebar + 6 tabs
+```
+
+Streamlit's `/health` probe at startup confirms the API is reachable;
+on failure the page short-circuits with `st.error(...)` + `st.stop()`
+showing the missing URL and the boot command — no stack trace.
+
+**Git commit (this run):** see `feat(ui): Streamlit thin client over the API (geo, category, trend+forecast, gap, narrate, ask)` in `git log`.
+
+**Notes:**
+
+1. **`streamlit run` script path.** Streamlit runs the entry file as
+   `__main__`, so relative imports (`from .views import ...`) fail.
+   `app.py` uses absolute imports (`from ui import api_client, views`)
+   plus a small `sys.path` insert of `code/` so the imports resolve
+   whether or not the user has done `pip install -e .`. With editable
+   install the path insert is a no-op.
+2. **Same-months YoY chart**, not raw calendar YoY. Our generator runs
+   2024-06 → 2026-05, so 2026 is 5 months of data and 2024 is 7 months;
+   a naive year-over-year compare would look like a 58% drop in 2026.
+   The Trend+Forecast view restricts the comparison to the months
+   present in the latest year (e.g. Jan–May 2026 vs Jan–May 2025), so
+   the headline reflects real growth rather than reporting-window
+   noise.
+3. **No data goes through Streamlit's session state across reruns**
+   except for the narrate result (kept so the user doesn't lose the
+   prose when they tweak a filter). All other views re-query the API
+   on every interaction — simpler, and the API is fast enough.
+4. **Plotly added to runtime deps in CMD-13.** Was in requirements.txt
+   from CMD-03 (`plotly==5.24.1`). The UI imports `plotly.express`
+   directly; no Plotly version drift since.

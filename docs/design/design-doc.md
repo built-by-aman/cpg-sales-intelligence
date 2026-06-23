@@ -557,7 +557,87 @@ python -m api --host 0.0.0.0 --port 8000
 `/docs` renders the auto-generated Swagger UI; `/openapi.json` is the
 machine-readable spec.
 
-## 14. Ops
+## 14. UI (`code/ui`, Streamlit)
+
+The UI is a **thin HTTP client** — every figure on screen comes from the
+API. No DuckDB access, no LLM calls, no business logic in this process.
+`API_BASE_URL` is read from the environment (default
+`http://localhost:8000`) so the same artefact runs locally, in
+docker-compose, and against any deployed API.
+
+### Views (all driven by a shared sidebar filter bar)
+
+| Tab                       | Endpoint(s)                                           |
+|---------------------------|-------------------------------------------------------|
+| Geo                       | `GET /sales/by-geo`                                   |
+| Category                  | `GET /sales/by-category`                              |
+| Trend + Forecast          | `GET /sales/by-category` + `GET /forecast` (champion) |
+| Sell-in vs Sell-out       | `GET /sales/gap`                                      |
+| Narrate                   | `POST /insights/narrate`                              |
+| Ask                       | `POST /insights/ask`                                  |
+
+The shared sidebar carries `metric_type` (radio: `sell_in` / `sell_out`),
+`region`, `state`, `category`, `year`. Every view picks only the filter
+keys its endpoint accepts (`_filters_for(view_filters, sidebar_filters)`)
+and re-renders on any sidebar change — Streamlit's standard rerun cycle.
+
+### Trend + Forecast view
+
+History pulled from `/sales/by-category`, monthly totals aggregated over
+sub-categories and regions matching the filter. Forecast pulled from
+`/forecast` for the same `(metric_type, category, region)` slice — the
+champion rows only — and concatenated onto the history line with a
+`line_dash="series"` switch at the boundary so the eye picks up "this is
+predicted, not actual."
+
+A **same-months YoY** sub-chart compares the latest year's available
+months (e.g. Jan–May 2026) against the same months of the prior year.
+This avoids the "2026 looks down 60%" trap caused by 2026 being a
+partial calendar year in our data.
+
+### Ask box (text-to-SQL)
+
+Free-text question → `POST /insights/ask`. Renders:
+1. The phrased answer.
+2. If `guard_reason` is populated, a yellow warning instead of rows.
+3. Otherwise the returned `rows` as a `st.dataframe`.
+4. The `generated_sql` inside an expander, always — transparency
+   regardless of accept/reject.
+
+### Graceful API-down handling
+
+The app calls `/health` at startup. If the API is unreachable, the UI
+shows a friendly error pointing at the missing service and `st.stop()`s
+— no stack trace, no half-rendered widgets.
+
+### Test strategy
+
+The UI is verified entirely in CI **without** a running API or a live
+Streamlit server. `code/tests/test_ui.py` mocks `requests.get` and
+`requests.post`, then asserts that every wrapper:
+- hits the right URL with the right query params,
+- strips `None`-valued filters,
+- raises `APIError` on network / non-2xx,
+- view helpers (`_filters_for`, `_rows_or_empty`) shape data correctly.
+
+A render-smoke import test catches syntax / import-graph regressions
+in `views.py` and `app.py`. Streamlit's `AppTest` API is available if
+the UI grows enough that import smoke is insufficient.
+
+### Boot
+
+```
+# terminal A
+uvicorn api.app:app --host 0.0.0.0 --port 8000
+
+# terminal B
+streamlit run code/ui/app.py
+```
+
+A future docker-compose file (Extension point) wraps both behind one
+`docker compose up`.
+
+## 15. Ops
 
 - **Docker:** one image. Default `CMD` runs the API. Override `CMD` to launch
   the UI (`streamlit run code/ui/app.py`) or pipeline jobs.
@@ -568,7 +648,7 @@ machine-readable spec.
 - **CD:** intentionally left as an extension point. The image is built in CI
   but not pushed; a follow-up ADR will record the deploy target when chosen.
 
-## 15. Extension points
+## 16. Extension points
 
 - **Lakehouse:** swap DuckDB for Spark + Delta. Consumers only know the
   table contract.
