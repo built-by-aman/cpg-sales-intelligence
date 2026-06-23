@@ -660,3 +660,125 @@ the CMD-08 forecasting commit. The champion-selection rule deliberately
 does NOT change the underlying `gold.forecast` or `gold.forecast_metrics`
 contents — those continue to carry both models so the dashboard can render
 loser vs winner side-by-side. Only `gold.forecast_champion` is new.
+
+---
+
+## 2026-06-23 — insights slice (OpenAI NL summaries + guarded text-to-SQL)
+
+**Request:** Build the LLM/AI library at `code/insights/` (OpenAI). Two
+public functions:
+- `summarize_trends(filters)` — deterministic SQL builds the numeric
+  context; the LLM writes prose without inventing figures.
+- `answer_question(question)` — text-to-SQL with a strict guard, executed
+  read-only, then the LLM phrases the answer using only the returned rows.
+
+CI must run with zero live API calls — tests mock the LLM.
+
+**Files added:**
+
+- `code/insights/client.py` — OpenAI wrapper. Lazy import of `openai`,
+  reads `OPENAI_API_KEY` from env on every `get_client()` call (so test
+  fixtures can `monkeypatch.delenv` and the next call raises a friendly
+  `RuntimeError`, not a traceback from inside the SDK). `chat(messages,
+  …)` is the **single seam** the package goes through — both public
+  entry points accept a `chat_fn=...` override so tests inject stubs.
+- `code/insights/sql_guard.py` — `validate_sql(raw)` returning a
+  `GuardResult(ok, sql, reason)`. Rules: single statement (no embedded
+  `;`); root parses as SELECT (sqlglot, DuckDB dialect); no forbidden
+  keywords (`INSERT, UPDATE, DELETE, DROP, ALTER, CREATE, ATTACH,
+  DETACH, COPY, PRAGMA, SET, TRUNCATE, GRANT, REVOKE, EXECUTE, VACUUM,
+  REPLACE`) in comment-stripped SQL; every `Table` reference in `gold.*`
+  (CTE aliases allowed); auto-`LIMIT 1000` when absent. Plus
+  `extract_sql(text)` which unwraps ```sql … ``` fences from LLM output.
+- `code/insights/insights.py` — `compute_summary_context(con, filters)`
+  (pure SQL helper) builds yoy_by_metric / top_movers_up / top_movers_down
+  / forecast_direction. `summarize_trends(filters, *, chat_fn=None,
+  db_path=None)` calls it and asks the LLM for a 3–5 sentence paragraph
+  with a "use ONLY these numbers" system prompt. `answer_question(q, *,
+  chat_fn=None, db_path=None)` does two LLM round-trips: SQL generation,
+  guard validation, read-only execution, then phrasing.
+- `code/insights/__init__.py`, `__main__.py` — re-exports + CLI:
+  `python -m insights summarize [--region …] [--category …] [--metric …]`
+  and `python -m insights ask "<question>"`.
+- `code/tests/test_insights.py` — 18 acceptance tests, all mocked. Cover
+  guard rules (one test per rejected form: non-SELECT, multi-statement,
+  DROP, INSERT, non-gold-table, unqualified-table), guard acceptances
+  (plain SELECT, CTE, comment with banned keyword, auto-LIMIT),
+  end-to-end `answer_question` with a two-call mock (SQL → rows →
+  phrased answer), end-to-end `summarize_trends` asserting exactly one
+  LLM call and the JSON numbers block reaching the user message, the
+  guard-reject-safe-message path, and the friendly missing-key error.
+
+**Files updated:**
+
+- `requirements.txt` — swapped `anthropic==0.40.0` for `openai==1.61.0`
+  (provider change from CMD-09); added `sqlglot==30.0.3` for the
+  read-only SELECT guard.
+- `docs/adr/0003-intelligence-api-ui.md` — new "Insights implementation
+  note (2026-06-23)" section documenting both functions, the five guard
+  rules, the chat_fn dependency-injection seam, and the friendly
+  RuntimeError contract.
+- `docs/design/design-doc.md` — new §12 "Insights" covering the two
+  entry points, the deterministic-numbers contract, the guard rules,
+  and the test strategy. Ops / Extension-points renumbered to §13, §14.
+- `README.md` — quickstart adds `python -m insights summarize …` and
+  `python -m insights ask …`. Updated "OPENAI_API_KEY required by …"
+  blurb to point at the insights CLI.
+
+**Test result:** `pytest` — `116 passed in 37.08s` (was 98; added 18
+insights tests).
+
+**Guard rule demonstration (from tests, all PASS):**
+
+| Input SQL                                              | Result | reason                                        |
+|--------------------------------------------------------|--------|-----------------------------------------------|
+| `SELECT * FROM gold.fact_sales LIMIT 5`                | OK     | —                                             |
+| `SELECT region, SUM(...) FROM gold.sales_by_geo GROUP BY 1` | OK | + `LIMIT 1000` auto-appended                  |
+| `DROP TABLE gold.fact_sales`                           | REJECT | `forbidden keyword: DROP`                     |
+| `SELECT 1; SELECT 2`                                   | REJECT | `multiple statements detected (embedded ';')` |
+| `INSERT INTO gold.fact_sales VALUES (1)`               | REJECT | `forbidden keyword: INSERT`                   |
+| `UPDATE gold.fact_sales SET revenue_usd = 0`           | REJECT | `forbidden keyword: UPDATE`                   |
+| `SELECT * FROM silver.fact_sell_in LIMIT 1`            | REJECT | `table reference outside gold.*: silver.fact_sell_in` |
+| `SELECT * FROM fact_sales LIMIT 1`                     | REJECT | `unqualified table fact_sales (must be gold.<table>)` |
+| `WITH t AS (SELECT ... FROM gold.sales_by_geo) ...`    | OK     | CTE allowed                                   |
+| `SELECT * FROM gold.fact_sales /* DROP */ LIMIT 3`     | OK     | comment stripped before keyword scan          |
+
+**Mocked end-to-end `answer_question` demonstration:**
+
+```
+question : "Which region had the highest sell-in revenue in 2025?"
+mock LLM (call 1, SQL gen) → returns inside a ```sql fence:
+    SELECT region, SUM(revenue_usd) AS revenue
+    FROM gold.sales_by_geo
+    WHERE metric_type = 'sell_in' AND year = 2025
+    GROUP BY region ORDER BY revenue DESC
+guard accepts; appends LIMIT 1000.
+DuckDB (read-only) runs it; returns 5 region rows.
+mock LLM (call 2, phrasing) → "The West region had the highest sell-in revenue in 2025."
+result = {'generated_sql': '... LIMIT 1000', 'rows': [...], 'answer': 'West …', 'guard_reason': None}
+```
+
+The reject path is exercised too: when the mock returns `DROP TABLE …`,
+the guard rejects, the second LLM call is skipped, and the user gets
+`"I generated a query but it didn't pass the safety check: forbidden
+keyword: DROP. Please try rephrasing."`.
+
+**Git commit (this run):** see `feat(insights): OpenAI NL summaries + guarded text-to-SQL Q&A over gold` in `git log`.
+
+**Notes:**
+
+1. **No live API calls in CI.** Both `summarize_trends` and
+   `answer_question` accept `chat_fn=`. Tests pass a closure that
+   captures the messages and returns a known string. `get_client()` is
+   only called when no `chat_fn` is supplied, so no real OpenAI SDK
+   instantiation happens during tests.
+2. **Key is read every call**, not cached, so `monkeypatch.delenv` works
+   inside a test without reloading any module. CONFIG-level caching
+   would have broken the missing-key test.
+3. **`sqlglot` version pinned at 30.0.3** to match the locally
+   installed major; bumped from the conservative target in the brief.
+   API stable enough that the move was zero-cost.
+4. **anthropic removed from requirements.** ADR 0001 still names it as
+   the original choice (historical); ADR 0003's Revision (CMD-09) and
+   the insights code make OpenAI the live provider. Keeping anthropic
+   in requirements.txt would be misleading.

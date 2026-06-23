@@ -139,6 +139,41 @@ points on the table.
   land, they all write into `gold.forecast` with a new `model` value,
   and `gold.forecast_champion` re-derives without any consumer change.
 
+## Insights implementation note (2026-06-23)
+
+The `insights/` slice is now live. It ships exactly two public functions:
+
+- `summarize_trends(filters)` — computes YoY by metric_type (region
+  filtered), top movers by category × region, and the
+  champion-forecast direction over the next 6 months for the filter
+  scope — **all in SQL over gold**. The LLM is then handed the resulting
+  JSON of numbers and asked for a 3–5 sentence paragraph. Returns
+  `{'prose', 'numbers_used'}`; the numbers stay visible to the API for
+  transparency.
+- `answer_question(question)` — text-to-SQL. The LLM is given the live
+  gold schema (read from `information_schema`), produces ONE SELECT,
+  the SQL guard (`sql_guard.validate_sql`) approves or rejects it, the
+  approved query runs on a **read-only** DuckDB connection, and the
+  rows go back to the LLM to phrase the answer. Returns
+  `{'generated_sql', 'rows', 'answer', 'guard_reason'}`.
+
+**SQL guard rules** (every check must pass — defense in depth):
+
+1. Single statement (reject if a `;` appears after stripping trailing
+   semicolon).
+2. Root parse must be a SELECT (sqlglot, DuckDB dialect).
+3. Forbidden keywords scanned in comment-stripped SQL:
+   `INSERT, UPDATE, DELETE, DROP, ALTER, CREATE, ATTACH, DETACH, COPY,
+   PRAGMA, SET, TRUNCATE, GRANT, REVOKE, EXECUTE, VACUUM, REPLACE`.
+4. Every table reference must be in `gold.*` (CTE aliases are allowed).
+5. Auto-append `LIMIT 1000` when absent.
+
+**Dependency injection for tests.** Both `summarize_trends` and
+`answer_question` accept a `chat_fn=...` parameter. Tests pass a stub;
+CI never calls the OpenAI SDK. The `client.get_client()` helper raises a
+friendly `RuntimeError` (not a stack trace from inside `openai`) when
+`OPENAI_API_KEY` is missing.
+
 ## Extension points
 
 - Add a tool-use layer to `insights/` so the model can request a chart or a

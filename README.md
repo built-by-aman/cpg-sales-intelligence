@@ -56,12 +56,19 @@ cp .env.example .env             # then open .env and paste your OPENAI_API_KEY
 python -m data_gen               # generate raw CSVs            → data/raw/
 python -m ingestion              # load bronze schema           → data/warehouse.duckdb
 python -m transform              # build silver + gold schemas  → data/warehouse.duckdb
-python -m forecasting            # backtest + write gold.forecast(_metrics)
-pytest                           # run the test suite (92 tests)
+python -m forecasting            # backtest + write gold.forecast(_metrics) + .forecast_champion
+
+# LLM-narrated insights (needs OPENAI_API_KEY in .env)
+python -m insights summarize --region West --metric sell_in
+python -m insights ask "Which region had the most sell-out revenue in 2025?"
+
+pytest                           # run the test suite (116 tests; LLM is mocked, no live calls)
 ```
 
-`OPENAI_API_KEY` is only required by the upcoming `insights/` LLM slice;
-the data pipeline + forecasting work without it. `.env` is gitignored.
+`OPENAI_API_KEY` is required only by `python -m insights …` — the data
+pipeline + forecasting + the entire test suite (LLM calls are mocked)
+work without it. `.env` is gitignored; `.env.example` is the committed
+template.
 
 The editable install (`pip install -e .`) is the conventional Python way to
 make `python -m <package>` discover modules under `code/`. If you'd rather

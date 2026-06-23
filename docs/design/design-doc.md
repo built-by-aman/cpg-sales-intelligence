@@ -448,7 +448,64 @@ both single-model averages over the same real series (15.09% naive,
 29.25% LinReg). The delta is the value of per-series promotion: a
 single hardcoded model would leave points on the table.
 
-## 12. Ops
+## 12. Insights (`code/insights`) — LLM narration + text-to-SQL
+
+The second half of §4 — **language** — is now implemented. The slice is
+a **library** that the upcoming FastAPI service will call directly; a
+small CLI (`python -m insights summarize / ask "…"`) exercises both
+entry points for manual or live testing.
+
+**Two functions, both with the same hard rule: the LLM never invents
+numbers.**
+
+### `summarize_trends(filters)`
+
+1. Compute the numeric context deterministically in SQL over gold:
+   - `yoy_by_metric` — annual revenue + prior-year revenue per
+     metric_type, region-filtered.
+   - `top_movers_up` / `top_movers_down` — top 3 and bottom 3
+     (category, region) by YoY pct in the latest complete year.
+   - `forecast_direction` — average `gold.forecast_champion` prediction
+     vs the average of the last 3 actual months, per metric_type.
+2. Send the resulting JSON to the LLM with a strict system prompt:
+   "use ONLY the numbers in this block — do not introduce any figure
+   that does not appear here, do not compute new statistics."
+3. Return `{'prose', 'numbers_used'}` so the dashboard / API can show
+   both the narration AND the deterministic numbers it was built from.
+
+### `answer_question(question)` — text-to-SQL
+
+1. Pull the live gold schema from `information_schema.columns` and
+   build a compact schema description.
+2. Ask the LLM for ONE read-only SELECT.
+3. Run the candidate through `sql_guard.validate_sql`:
+   - single statement,
+   - SELECT-only (sqlglot, DuckDB dialect),
+   - no forbidden keywords (`INSERT, UPDATE, DELETE, DROP, ALTER,
+     CREATE, ATTACH, DETACH, COPY, PRAGMA, SET, TRUNCATE, GRANT,
+     REVOKE, EXECUTE, VACUUM, REPLACE`),
+   - every table reference in `gold.*` (CTEs allowed),
+   - auto-`LIMIT 1000` when absent.
+4. On reject: return `rows=[]` + a polite explanation in `answer`,
+   carry `guard_reason` for the API.
+5. On accept: execute on a **read-only** DuckDB connection, then pass
+   the rows back to the LLM with a second prompt — "phrase the answer
+   using ONLY these numbers".
+6. Return `{'generated_sql', 'rows', 'answer', 'guard_reason'}`.
+
+### Test strategy
+
+Both entry points take `chat_fn=...` so tests inject a stub. CI runs
+116 tests with zero live API calls and never needs a key. A separate
+manual path (`python -m insights …`) exercises the live OpenAI client
+when `OPENAI_API_KEY` is present in `.env` — gated by key existence,
+never auto-run.
+
+`get_client()` reads the key on every call so test fixtures can
+`monkeypatch.delenv("OPENAI_API_KEY")` between tests and assert the
+friendly `RuntimeError` (no traceback from inside the OpenAI SDK).
+
+## 13. Ops
 
 - **Docker:** one image. Default `CMD` runs the API. Override `CMD` to launch
   the UI (`streamlit run code/ui/app.py`) or pipeline jobs.
@@ -459,7 +516,7 @@ single hardcoded model would leave points on the table.
 - **CD:** intentionally left as an extension point. The image is built in CI
   but not pushed; a follow-up ADR will record the deploy target when chosen.
 
-## 13. Extension points
+## 14. Extension points
 
 - **Lakehouse:** swap DuckDB for Spark + Delta. Consumers only know the
   table contract.

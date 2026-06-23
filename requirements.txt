@@ -23,8 +23,12 @@ pydantic-settings==2.6.1
 streamlit==1.40.2
 plotly==5.24.1
 
-# LLM (language, not numbers)
-anthropic==0.40.0
+# LLM (language, not numbers) — OpenAI (revised from Anthropic Claude
+# 2026-06-23; see ADR 0003 Revision). The insights/ slice uses OpenAI.
+openai==1.61.0
+
+# SQL parsing for the read-only text-to-SQL guard in code/insights/.
+sqlglot==30.0.3
 
 # Config / utilities
 python-dotenv==1.0.1
