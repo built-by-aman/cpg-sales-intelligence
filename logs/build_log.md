@@ -483,3 +483,94 @@ conservation band).
 **Notes:** no new build errors this run. The whole pipeline (raw → bronze
 → silver → gold) takes ~12 s end-to-end on this machine — well under the
 "re-run on a laptop" target.
+
+---
+
+## 2026-06-23 — forecasting slice + env-loaded config
+
+**Request:** Build the predictive (ML/stats) engine for monthly revenue
+per `(metric_type, category, region)` — seasonal-naive baseline plus
+pooled LinReg challenger, backtested at MAPE, refit, project 6 months,
+write `gold.forecast(_metrics)`. Plus a small env-loaded config so the
+upcoming LLM slice has a home for an `OPENAI_API_KEY`. NO LLM logic here.
+
+**Files added:**
+
+- `code/config.py` — top-level `AppConfig` loaded from environment + `.env`
+  (via `python-dotenv`). Exposes `openai_api_key`, `db_path`, `raw_dir`,
+  `fx_eur_to_usd`. `require_openai_key()` raises a clear error if the key
+  is missing — no silent fallback. Importable as `from config import CONFIG`.
+- `code/forecasting/forecast.py` — `build_forecast(db_path)`. Loads the
+  monthly panel from `gold.sales_by_category`, runs per-series 3-month
+  backtest on seasonal-naive + pooled `LinearRegression` (features: `t`,
+  month one-hot, category, region, metric_type), computes per-series +
+  overall MAPE, refits both models on the full panel, projects
+  `FORECAST_HORIZON = 6` months. Writes `gold.forecast` and
+  `gold.forecast_metrics` (idempotent — DROP + CREATE). Deterministic:
+  `RANDOM_SEED = 20260623`; LinearRegression has no stochastic init.
+- `code/forecasting/__init__.py`, `__main__.py` — CLI: `python -m forecasting`
+  defaults to `CONFIG.db_path`.
+- `code/tests/test_forecasting.py` — 14 acceptance tests (see ledger).
+- `.env.example` — committed template with `OPENAI_API_KEY=` (empty) and
+  commented-out overrides for `WAREHOUSE_DB`, `RAW_DIR`, `FX_EUR_TO_USD`.
+
+**Files updated:**
+
+- `docs/adr/0003-intelligence-api-ui.md` — Revision section recording the
+  LLM provider switch from **Anthropic Claude → OpenAI** (env key
+  `OPENAI_API_KEY`; never hardcoded). The intelligence/API/UI contract is
+  unchanged; only the provider name and env var change. Added a
+  "Forecasting implementation note" section recording the live state and
+  the seasonal-naive-beats-linreg current result.
+- `docs/design/design-doc.md` — every prior Anthropic Claude reference
+  switched to OpenAI (architecture diagram + §4.2 provider line). New
+  §11 "Forecasting" documenting inputs, both models with feature lists,
+  the backtest, the forecast horizon, hard rules (no hardcoded
+  predictions; seed fixed; idempotent rebuild), and the current MAPE
+  state. Ops + Extension-points sections renumbered to §12, §13.
+- `README.md` — quickstart adds `cp .env.example .env` and
+  `python -m forecasting` to the pipeline sequence; notes that the
+  OpenAI key is only required by the upcoming `insights/` slice.
+
+**`.gitignore`:** already covers `.env` with a `!.env.example` exemption
+from CMD-03; no change needed.
+
+**Test result:** `pytest` — `92 passed in 33.90s` (was 78; added 14
+forecasting tests).
+
+**Forecasting profile:**
+
+```
+panel rows         : 1,255 across 55 series (5 cat × 5 region × 2 metric
+                     + 5 UNKNOWN-category series for sell_in orphans)
+holdout            : 3 months per series
+forecast horizon   : 6 months per series
+overall MAPE       : seasonal_naive = 18.68%   linreg = 68.07%
+gold.forecast      : 660 rows  (55 series × 6 months × 2 models)
+gold.forecast_metrics: 112 rows  (2 overall + 55 series × 2 models)
+```
+
+The challenger (LinReg) does not beat the baseline on this run; under the
+"challenger must beat baseline to be promoted" rule (ADR 0003) the
+production forecaster today would be seasonal-naive. The LinReg numbers
+are still written so the dashboard can show both — the rule lives at
+promotion time, not at training time.
+
+**Git commit (this run):** see `feat(forecasting): seasonal-naive + pooled LinReg, backtest, refit, gold.forecast(_metrics)` in `git log`.
+
+**Notes:**
+
+1. **Per-series holdout (not global).** First implementation used a global
+   cutoff (`max_date - 3 months`). The orphan UNKNOWN-category panel has
+   only sell_in series that may not span the last 3 calendar months — they
+   were silently excluded from MAPE. Switched to per-series rank-from-end
+   holdout so every series contributes to `gold.forecast_metrics`.
+2. **Date vs datetime test bug.** A test compared
+   `DATE_TRUNC('month', invoice_date)` (returns TIMESTAMP) to a Python
+   `date` from `gold.forecast.forecast_month`. Cast `DATE_TRUNC(…)::DATE`
+   in the test to keep both sides as `date`.
+3. **LLM provider switch is amendment, not historical rewrite.** ADR 0001
+   still records the original "Anthropic Claude" choice. ADR 0003's new
+   Revision section is the current decision; design-doc text is updated
+   in place. This keeps the audit trail honest without leaving stale
+   wording around the live codebase.

@@ -51,12 +51,17 @@ cpg-sales-intelligence/
 ```bash
 pip install -r requirements.txt
 pip install -e .                 # makes `python -m <package>` work from anywhere
+cp .env.example .env             # then open .env and paste your OPENAI_API_KEY
 
-python -m data_gen               # generate raw CSVs       → data/raw/
-python -m ingestion              # load bronze schema      → data/warehouse.duckdb
-python -m transform              # build silver schema     → data/warehouse.duckdb
-pytest                           # run the test suite
+python -m data_gen               # generate raw CSVs            → data/raw/
+python -m ingestion              # load bronze schema           → data/warehouse.duckdb
+python -m transform              # build silver + gold schemas  → data/warehouse.duckdb
+python -m forecasting            # backtest + write gold.forecast(_metrics)
+pytest                           # run the test suite (92 tests)
 ```
+
+`OPENAI_API_KEY` is only required by the upcoming `insights/` LLM slice;
+the data pipeline + forecasting work without it. `.env` is gitignored.
 
 The editable install (`pip install -e .`) is the conventional Python way to
 make `python -m <package>` discover modules under `code/`. If you'd rather

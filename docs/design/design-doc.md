@@ -43,9 +43,9 @@ Build a CPG sales-intelligence skeleton that, end-to-end, can:
         ┌──────────────┴──────────────┐
         ▼                             ▼
  ┌─────────────┐               ┌─────────────┐
- │ forecasting │ numbers ────► │  insights   │  language (Claude narrates
- │ (sklearn /  │               │  (Anthropic │  gold + forecast; answers
- │  statsmodel)│               │   Claude)   │  NL via validated SQL)
+ │ forecasting │ numbers ────► │  insights   │  language (OpenAI narrates
+ │ (sklearn /  │               │  (OpenAI    │  gold + forecast; answers
+ │  statsmodel)│               │   API)      │  NL via validated SQL)
  └──────┬──────┘               └──────┬──────┘
         └────────────┬────────────────┘
                      ▼
@@ -115,7 +115,9 @@ Two engines, deliberately separated:
 
 ### 4.2 LLM — language
 
-- Provider: Anthropic Claude API.
+- Provider: **OpenAI API** (revised from Anthropic Claude on 2026-06-23 —
+  see ADR 0003). Key read from `OPENAI_API_KEY` via the central
+  `code/config.py` (loaded from `.env`); never hardcoded.
 - Two jobs:
   1. **Narrate** — given a gold slice + the relevant forecast, produce an
      executive summary. The slice and forecast values are passed in as
@@ -365,7 +367,63 @@ inventory-timing signal).
 invented. Tests assert exact equality of revenue + unit totals between
 silver facts and the corresponding `metric_type` slice of the gold marts.
 
-## 11. Ops
+## 11. Forecasting (`code/forecasting`)
+
+The first half of §4 — **numbers** — is now implemented.
+
+**Inputs.** A monthly panel is built from `gold.sales_by_category`,
+aggregated to `(metric_type, category, region, year, month)`. ~55 series ×
+~24 months ≈ 1,200 observations.
+
+**Models.**
+
+1. **Seasonal-naive baseline.** `pred(M) = actual(M − 12)`. Falls back to
+   the series' last observed value when no 12-month lookback exists. No
+   features, no parameters, no training time. The bar everything else has
+   to clear.
+
+2. **Pooled linear regression** (the challenger, scikit-learn
+   `LinearRegression`). **One** model trained across **all** series.
+   Features per `(series, month)`:
+   - `t` — shared time index across series (months from the panel's
+     earliest observation). Gives the model a global trend.
+   - month-of-year one-hot (11 dummies). Additive seasonality.
+   - `category`, `region`, `metric_type` one-hot. Series-level intercepts.
+
+   Pooling matters because each individual series only has ~24 monthly
+   observations — too few to fit a per-series model reliably. Sharing the
+   trend and seasonality coefficients across series lets the model learn
+   from the whole panel; the per-series dummies give it room to shift.
+
+**Backtest.** Per-series holdout of the last 3 months (a global cutoff
+would silently exclude any series that ends earlier — relevant for the
+small UNKNOWN-category panel). MAPE is computed per series and overall.
+Both models' overall MAPE lands in `gold.forecast_metrics(scope='overall')`;
+per-series MAPE lands as `scope = 'metric_type|category|region'` rows.
+
+**Forecast.** Both models are then refit on the full panel and project the
+next 6 months per series. Outputs land in `gold.forecast` with `lower /
+upper` bands derived as `pred × (1 ± per-series MAPE)`, lower-clipped to 0.
+
+**Hard rules.**
+
+- Forecasts are **learned from gold**. No hardcoded predictions, anywhere.
+- The seed (`RANDOM_SEED = 20260623`) is fixed; the test suite asserts two
+  independent runs produce byte-identical `gold.forecast` rows.
+- `build_forecast()` is idempotent — drops + recreates `gold.forecast` and
+  `gold.forecast_metrics` each call.
+
+**Entry points.** `from forecasting import build_forecast` or
+`python -m forecasting`. Default DB is `code/config.py`'s
+`CONFIG.db_path = data/warehouse.duckdb`.
+
+**Current MAPE (this run).** seasonal-naive ≈ 19%, linreg ≈ 68% — the
+baseline beats the challenger. The "challenger must beat baseline to be
+promoted" rule from ADR 0003 means linreg would NOT be promoted as the
+production forecaster today. Adding per-series ARIMA / exponential
+smoothing / gradient boosting is recorded as an Extension point.
+
+## 12. Ops
 
 - **Docker:** one image. Default `CMD` runs the API. Override `CMD` to launch
   the UI (`streamlit run code/ui/app.py`) or pipeline jobs.
@@ -376,7 +434,7 @@ silver facts and the corresponding `metric_type` slice of the gold marts.
 - **CD:** intentionally left as an extension point. The image is built in CI
   but not pushed; a follow-up ADR will record the deploy target when chosen.
 
-## 12. Extension points
+## 13. Extension points
 
 - **Lakehouse:** swap DuckDB for Spark + Delta. Consumers only know the
   table contract.
