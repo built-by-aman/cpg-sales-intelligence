@@ -574,3 +574,89 @@ promotion time, not at training time.
    Revision section is the current decision; design-doc text is updated
    in place. This keeps the audit trail honest without leaving stale
    wording around the live codebase.
+
+---
+
+## 2026-06-23 — per-series champion selection (gold.forecast_champion)
+
+**Request:** Promote the lower-MAPE model **per series** to "the forecast"
+the rest of the system serves. Materialise `gold.forecast_champion` from
+`gold.forecast` + `gold.forecast_metrics`. Exclude the UNKNOWN category
+(it's the orphan-SKU bucket, not a real category). Document the rule and
+the honest result of the pooled LinReg's overall loss.
+
+**Files updated:**
+
+- `code/forecasting/forecast.py` — added `_build_champion(con)` (called
+  at the end of `build_forecast`). Pure SQL: per-series `ROW_NUMBER` over
+  `gold.forecast_metrics` ordered by `mape ASC NULLS LAST, model ASC`
+  (tie-break: `linreg` wins alphabetically — deterministic). Filters
+  `category NOT IN EXCLUDED_CATEGORIES = ('UNKNOWN',)`. Joins back to
+  `gold.forecast` so the champion's 6 forecast rows for each series land
+  in `gold.forecast_champion` with `champion_model` and `champion_mape`
+  carried alongside the original `lower / upper` bands. Returns a
+  `champion` dict in the run summary.
+- `code/forecasting/__init__.py` — re-exports `EXCLUDED_CATEGORIES`.
+- `code/tests/test_forecasting.py` — 6 new tests:
+  * schema of `gold.forecast_champion`
+  * UNKNOWN excluded
+  * exactly `FORECAST_HORIZON` rows per series, one model each
+  * champion model is the argmin MAPE in `gold.forecast_metrics`
+  * champion `predicted_revenue_usd` / `lower` / `upper` come byte-equal
+    from the matching row of `gold.forecast` (no recomputation)
+  * the avg served MAPE ≤ each single-model average over the same series.
+
+**Files updated (docs):**
+
+- `docs/adr/0003-intelligence-api-ui.md` — extended the forecasting note
+  with the per-series champion promotion rule, the honest "pooled LinReg
+  is misspecified for ~24 monthly obs" diagnosis, the 14-of-50 series
+  LinReg still wins on, the 13.59% served MAPE, and a fuller Extension
+  points list (per-series Holt-Winters / ARIMA, log-target LinReg,
+  gradient boosting).
+- `docs/design/design-doc.md` — §11 'Forecasting' replaced the
+  "challenger lost overall" paragraph with the per-series champion rule,
+  the `gold.forecast_champion` schema, the UNKNOWN exclusion, and the
+  served-MAPE comparison.
+
+**Test result:** `pytest` — `98 passed in 34.36s` (was 92; added 6
+champion tests).
+
+**Champion summary:**
+
+| Model           | Series won |
+|-----------------|------------|
+| seasonal_naive  | 36         |
+| linreg          | 14         |
+| **total real**  | **50**     |
+| UNKNOWN excluded | 5 (not served) |
+
+Served MAPE comparison (real series only):
+
+| Statistic                                  | MAPE   |
+|--------------------------------------------|--------|
+| served (avg per-series champion)           | 13.59% |
+| seasonal_naive — avg per-series MAPE       | 15.09% |
+| linreg        — avg per-series MAPE        | 29.25% |
+| seasonal_naive — overall MAPE (all series) | 18.68% |
+| linreg        — overall MAPE (all series)  | 68.07% |
+
+`gold.forecast_champion` has 300 rows (50 series × 6 months × 1 champion
+model per series). UNKNOWN-category rows in `gold.forecast_champion` = 0.
+
+**Sample champion picks (matching the report block):**
+
+- `sell_in / Dairy / North` → champion **linreg**, MAPE 10.86% (beats
+  seasonal_naive at 14.28% for this series).
+- `sell_out / Beverages / West` → champion **seasonal_naive**, MAPE 7.53%
+  (beats linreg at 22.67%).
+- `sell_in / Confectionery / West` → champion **seasonal_naive**, MAPE
+  21.12% (beats linreg at 43.28%).
+
+**Git commit (this run):** see `feat(forecasting): per-series champion selection by backtest MAPE` in `git log`.
+
+**Notes:** the brief was titled CMD-08 in the user's framing but it follows
+the CMD-08 forecasting commit. The champion-selection rule deliberately
+does NOT change the underlying `gold.forecast` or `gold.forecast_metrics`
+contents — those continue to carry both models so the dashboard can render
+loser vs winner side-by-side. Only `gold.forecast_champion` is new.

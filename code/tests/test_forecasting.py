@@ -16,7 +16,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from forecasting import FORECAST_HORIZON, build_forecast
+from forecasting import EXCLUDED_CATEGORIES, FORECAST_HORIZON, build_forecast
 from ingestion import build_bronze
 from transform import build_gold, build_silver
 
@@ -191,6 +191,121 @@ def test_predictions_vary_across_series(forecast_con):
     # If we got fewer than 50% distinct values, predictions are suspiciously flat.
     assert n_distinct >= n_total // 2, \
         f"only {n_distinct} distinct predictions over {n_total} rows — looks hardcoded"
+
+
+# ----------------------------------------------------------- champion selection
+
+
+def test_forecast_champion_table_exists_with_expected_columns(forecast_con):
+    cols = [c[0] for c in forecast_con.execute(
+        "DESCRIBE gold.forecast_champion"
+    ).fetchall()]
+    assert cols == [
+        "metric_type", "category", "region", "forecast_month",
+        "predicted_revenue_usd", "champion_model", "champion_mape",
+        "lower", "upper",
+    ]
+
+
+def test_champion_excludes_excluded_categories(forecast_con):
+    cats = {r[0] for r in forecast_con.execute(
+        "SELECT DISTINCT category FROM gold.forecast_champion"
+    ).fetchall()}
+    for excluded in EXCLUDED_CATEGORIES:
+        assert excluded not in cats, \
+            f"{excluded} should not appear in gold.forecast_champion"
+
+
+def test_champion_has_one_model_per_series_times_horizon(forecast_con):
+    """Exactly FORECAST_HORIZON rows per real series, all sharing one model."""
+    grp = forecast_con.execute(f"""
+        SELECT metric_type, category, region,
+               COUNT(*)                        AS n_rows,
+               COUNT(DISTINCT champion_model)  AS n_models
+        FROM gold.forecast_champion
+        GROUP BY 1, 2, 3
+        HAVING n_rows != {FORECAST_HORIZON} OR n_models != 1
+    """).fetchall()
+    assert grp == [], f"series with wrong row count or multiple models: {grp}"
+
+
+def test_champion_is_argmin_mape_in_metrics(forecast_con):
+    """For every series, the chosen champion_model must be the argmin over
+    {linreg, seasonal_naive} in gold.forecast_metrics."""
+    excluded_sql = ", ".join(f"'{c}'" for c in EXCLUDED_CATEGORIES)
+    mismatches = forecast_con.execute(f"""
+        WITH per_series AS (
+            SELECT
+                SPLIT_PART(scope, '|', 1) AS metric_type,
+                SPLIT_PART(scope, '|', 2) AS category,
+                SPLIT_PART(scope, '|', 3) AS region,
+                model,
+                mape
+            FROM gold.forecast_metrics
+            WHERE scope <> 'overall'
+              AND SPLIT_PART(scope, '|', 2) NOT IN ({excluded_sql})
+        ),
+        argmin AS (
+            SELECT metric_type, category, region,
+                   ARG_MIN(model, mape) AS expected_model,
+                   MIN(mape)            AS expected_mape
+            FROM per_series
+            GROUP BY 1, 2, 3
+        )
+        SELECT DISTINCT
+            c.metric_type, c.category, c.region,
+            c.champion_model, a.expected_model,
+            c.champion_mape, a.expected_mape
+        FROM gold.forecast_champion c
+        JOIN argmin a USING (metric_type, category, region)
+        WHERE c.champion_model != a.expected_model
+           OR ABS(c.champion_mape - a.expected_mape) > 0.0001
+    """).fetchall()
+    assert mismatches == [], f"champion != argmin MAPE: {mismatches}"
+
+
+def test_champion_values_match_underlying_forecast(forecast_con):
+    """Each champion row's predicted_revenue_usd / lower / upper must come
+    from the matching row of gold.forecast (no recomputation, no rounding)."""
+    n_bad = forecast_con.execute("""
+        SELECT COUNT(*) FROM gold.forecast_champion c
+        JOIN gold.forecast f
+          ON  c.metric_type    = f.metric_type
+          AND c.category       = f.category
+          AND c.region         = f.region
+          AND c.forecast_month = f.forecast_month
+          AND c.champion_model = f.model
+        WHERE c.predicted_revenue_usd != f.predicted_revenue_usd
+           OR c.lower != f.lower
+           OR c.upper != f.upper
+    """).fetchone()[0]
+    assert n_bad == 0
+
+
+def test_champion_served_mape_beats_or_matches_either_single_model(forecast_con):
+    """The whole point of per-series champion selection: the avg served MAPE
+    must be ≤ each single-model average over the same real series."""
+    excluded_sql = ", ".join(f"'{c}'" for c in EXCLUDED_CATEGORIES)
+    served = float(forecast_con.execute("""
+        SELECT AVG(champion_mape) FROM (
+            SELECT DISTINCT metric_type, category, region, champion_mape
+            FROM gold.forecast_champion
+        )
+    """).fetchone()[0])
+    linreg_avg = float(forecast_con.execute(f"""
+        SELECT AVG(mape) FROM gold.forecast_metrics
+        WHERE scope <> 'overall'
+          AND model = 'linreg'
+          AND SPLIT_PART(scope, '|', 2) NOT IN ({excluded_sql})
+    """).fetchone()[0])
+    sn_avg = float(forecast_con.execute(f"""
+        SELECT AVG(mape) FROM gold.forecast_metrics
+        WHERE scope <> 'overall'
+          AND model = 'seasonal_naive'
+          AND SPLIT_PART(scope, '|', 2) NOT IN ({excluded_sql})
+    """).fetchone()[0])
+    assert served <= linreg_avg + 1e-9, f"served {served} > linreg {linreg_avg}"
+    assert served <= sn_avg + 1e-9,     f"served {served} > seasonal_naive {sn_avg}"
 
 
 # ----------------------------------------------------------- idempotency / determinism

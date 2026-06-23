@@ -80,17 +80,64 @@ exactly the contract above:
 
 - Inputs: `gold.sales_by_category` aggregated to `(metric_type, category,
   region, month)`.
-- Models: seasonal-naive baseline + pooled `LinearRegression` challenger.
+- Models: seasonal-naive **baseline** + pooled `LinearRegression`
+  **challenger**.
 - Backtest: per-series holdout of the last 3 months with MAPE.
 - Outputs: `gold.forecast(metric_type, category, region, forecast_month,
   predicted_revenue_usd, model, lower, upper)` and
   `gold.forecast_metrics(scope, model, mape)` — both refreshed every
   `python -m forecasting` run (idempotent drop + recreate).
 
-The current run's overall MAPE has seasonal-naive ahead of the LinReg
-challenger (~19% vs ~68%) — exactly the signal the "challenger must beat
-baseline" rule is designed to surface. Adding per-series ARIMA /
-exponential-smoothing models is an open Extension point.
+### Per-series champion promotion rule (2026-06-23)
+
+"Challenger must beat baseline to be promoted" is now applied **per
+series**, not globally. For each real `(metric_type, category, region)`
+series, the model with the lower backtest MAPE is promoted to champion;
+its 6-month forecast lands in `gold.forecast_champion(metric_type,
+category, region, forecast_month, predicted_revenue_usd, champion_model,
+champion_mape, lower, upper)`. `gold.forecast_champion` is the **single
+table** the API, dashboard, and LLM read as "the forecast" — both
+underlying models stay in `gold.forecast` so the dashboard can show the
+loser for comparison and the per-series MAPE is queryable from
+`gold.forecast_metrics`.
+
+The orphan-SKU `UNKNOWN` category from silver is intentionally
+**excluded** from `gold.forecast_champion` — it is a data-quality bucket,
+not a real category, so it must never be served as a real forecast.
+Future excluded categories go in the `EXCLUDED_CATEGORIES` constant in
+`code/forecasting/forecast.py`.
+
+### Honest result
+
+On this run the overall MAPEs are 18.68% (seasonal-naive) vs 68.07%
+(LinReg). The pooled LinReg is **misspecified** for this data shape:
+~24 monthly observations per series doesn't leave the global trend +
+shared month/category/region dummies enough room to outperform a model
+that just looks up the same-month value from a year ago.
+
+But LinReg still wins **14 of the 50 real series** at the per-series
+level (mostly sell_in series where the seasonal pattern is noisy enough
+that a global pooled trend pays off). The champion-by-series rule then
+lands the served-MAPE at **13.59%** — below both single-model averages
+(15.09% naive, 29.25% LinReg over the same real series). That delta is
+the value of per-series promotion: a single hardcoded model would leave
+points on the table.
+
+### Extension points (forecasting model side)
+
+- Per-series **Holt-Winters** / **exponential smoothing** (statsmodels):
+  cheap, handles the trend × seasonality multiplicatively, and is a
+  natural next challenger.
+- Per-series **ARIMA** (statsmodels): structurally more flexible than
+  HW; handles autocorrelation explicitly.
+- **Log-target** LinReg: the current LinReg is additive; a multiplicative
+  trend × seasonality would benefit from `log1p(revenue)` regression.
+- **Gradient boosting** with lag features (lightgbm / xgboost): can
+  pool across series like the current LinReg but with non-linear
+  interactions.
+- Treat the champion-selection rule as the API contract: as more models
+  land, they all write into `gold.forecast` with a new `model` value,
+  and `gold.forecast_champion` re-derives without any consumer change.
 
 ## Extension points
 

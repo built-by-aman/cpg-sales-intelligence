@@ -79,6 +79,7 @@ def build_forecast(db_path: str | Path = CONFIG.db_path) -> dict:
 
         _write_forecast(con, forecasts)
         _write_metrics(con, overall_mape, per_series_mape)
+        champion_summary = _build_champion(con)
 
         return {
             "panel_rows":       len(panel),
@@ -88,6 +89,7 @@ def build_forecast(db_path: str | Path = CONFIG.db_path) -> dict:
             "overall_mape":     overall_mape,
             "forecast_rows":    len(forecasts),
             "metrics_rows":     2 + per_series_mape.shape[0] * 2,  # overall × 2 + per-series × 2
+            "champion":         champion_summary,
         }
     finally:
         con.close()
@@ -366,3 +368,98 @@ def _write_metrics(
         """)
     finally:
         con.unregister("_metrics_df")
+
+
+# ----------------------------------------------------- champion selection
+
+
+# Excluded from the served champion forecast — the orphan-SKU bucket from
+# silver, not a real category. Listed here so the rule is explicit and
+# changeable in one place.
+EXCLUDED_CATEGORIES: tuple[str, ...] = ("UNKNOWN",)
+
+
+def _build_champion(con: duckdb.DuckDBPyConnection) -> dict:
+    """For each real series, pick the model with the lower backtest MAPE.
+
+    The result lives in `gold.forecast_champion` — exactly the rows the
+    API / dashboard / LLM should serve as "the forecast". One row per real
+    (non-UNKNOWN) series × forecast month, tagged with the winning model
+    and its per-series MAPE. Tie-break: `linreg` wins alphabetically (the
+    deterministic choice; matters only if both MAPEs are identical).
+    """
+    excluded_sql = ", ".join(f"'{c}'" for c in EXCLUDED_CATEGORIES)
+    con.execute(f"""
+        DROP TABLE IF EXISTS gold.forecast_champion;
+        CREATE TABLE gold.forecast_champion AS
+        WITH per_series AS (
+            SELECT
+                SPLIT_PART(scope, '|', 1) AS metric_type,
+                SPLIT_PART(scope, '|', 2) AS category,
+                SPLIT_PART(scope, '|', 3) AS region,
+                model,
+                mape
+            FROM gold.forecast_metrics
+            WHERE scope <> 'overall'
+        ),
+        ranked AS (
+            SELECT *,
+                ROW_NUMBER() OVER (
+                    PARTITION BY metric_type, category, region
+                    ORDER BY mape ASC NULLS LAST, model ASC
+                ) AS rn
+            FROM per_series
+            WHERE category NOT IN ({excluded_sql})
+        ),
+        winners AS (
+            SELECT metric_type, category, region,
+                   model AS champion_model,
+                   mape  AS champion_mape
+            FROM ranked WHERE rn = 1
+        )
+        SELECT
+            f.metric_type,
+            f.category,
+            f.region,
+            f.forecast_month,
+            f.predicted_revenue_usd,
+            w.champion_model,
+            w.champion_mape,
+            f.lower,
+            f.upper
+        FROM gold.forecast f
+        JOIN winners w
+          ON f.metric_type = w.metric_type
+         AND f.category    = w.category
+         AND f.region      = w.region
+         AND f.model       = w.champion_model
+    """)
+
+    # Probe-style summary for the run report.
+    counts = dict(con.execute("""
+        SELECT champion_model, COUNT(DISTINCT (metric_type, category, region))
+        FROM gold.forecast_champion
+        GROUP BY 1
+    """).fetchall())
+    served_mape = con.execute("""
+        SELECT AVG(champion_mape) FROM (
+            SELECT DISTINCT metric_type, category, region, champion_mape
+            FROM gold.forecast_champion
+        )
+    """).fetchone()[0]
+    excluded_n = con.execute(f"""
+        SELECT COUNT(DISTINCT (
+            SPLIT_PART(scope, '|', 1),
+            SPLIT_PART(scope, '|', 2),
+            SPLIT_PART(scope, '|', 3)
+        ))
+        FROM gold.forecast_metrics
+        WHERE scope <> 'overall'
+          AND SPLIT_PART(scope, '|', 2) IN ({excluded_sql})
+    """).fetchone()[0]
+
+    return {
+        "wins_by_model":  counts,
+        "served_mape":    float(served_mape) if served_mape is not None else None,
+        "excluded_series": int(excluded_n),
+    }

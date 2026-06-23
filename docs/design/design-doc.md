@@ -418,10 +418,35 @@ upper` bands derived as `pred × (1 ± per-series MAPE)`, lower-clipped to 0.
 `CONFIG.db_path = data/warehouse.duckdb`.
 
 **Current MAPE (this run).** seasonal-naive ≈ 19%, linreg ≈ 68% — the
-baseline beats the challenger. The "challenger must beat baseline to be
-promoted" rule from ADR 0003 means linreg would NOT be promoted as the
-production forecaster today. Adding per-series ARIMA / exponential
-smoothing / gradient boosting is recorded as an Extension point.
+baseline beats the challenger **overall**. The pooled LinReg is
+misspecified for this data shape (~24 monthly obs/series), but LinReg
+still wins 14 of the 50 real series at the per-series level.
+
+**Per-series champion promotion** (the "challenger must beat baseline"
+rule applied per series, not globally). For every real
+`(metric_type, category, region)` series the model with the lower
+backtest MAPE is promoted; its 6-month projection lands in
+**`gold.forecast_champion`**:
+
+```
+metric_type | category | region | forecast_month | predicted_revenue_usd
+                                                 | champion_model | champion_mape
+                                                 | lower | upper
+```
+
+`gold.forecast_champion` is the **single table** the API, dashboard,
+and LLM read as "the forecast". Both underlying models stay in
+`gold.forecast` so the dashboard can show the loser for comparison.
+
+The orphan-SKU `UNKNOWN` category from silver is intentionally
+**excluded** from `gold.forecast_champion` (it's a data-quality bucket,
+not a real category). Excluded categories live in
+`EXCLUDED_CATEGORIES` in `code/forecasting/forecast.py`.
+
+**Served MAPE today.** Champion-by-series lands at **13.59%** — below
+both single-model averages over the same real series (15.09% naive,
+29.25% LinReg). The delta is the value of per-series promotion: a
+single hardcoded model would leave points on the table.
 
 ## 12. Ops
 

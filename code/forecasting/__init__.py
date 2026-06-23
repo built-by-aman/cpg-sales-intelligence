@@ -1,6 +1,7 @@
 """Forecasting: monthly revenue prediction via seasonal-naive + pooled LinReg."""
 
 from .forecast import (
+    EXCLUDED_CATEGORIES,
     FORECAST_HORIZON,
     HOLDOUT_MONTHS,
     RANDOM_SEED,
@@ -12,4 +13,5 @@ __all__ = [
     "FORECAST_HORIZON",
     "HOLDOUT_MONTHS",
     "RANDOM_SEED",
+    "EXCLUDED_CATEGORIES",
 ]
