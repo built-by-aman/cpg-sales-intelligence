@@ -4,30 +4,86 @@ CPG sales-intelligence skeleton — a medallion lakehouse over DuckDB feeding a
 forecasting engine and an LLM-narrated analytics surface, exposed through a thin
 FastAPI service and a Streamlit dashboard.
 
+## Quickstart — clone to running in three commands
+
+```bash
+git clone <this-repo> && cd cpg-sales-intelligence
+cp .env.example .env             # then edit .env and paste your OPENAI_API_KEY
+docker compose up --build
+```
+
+Then open:
+
+- **Streamlit UI:**  http://localhost:8501
+- **OpenAPI / Swagger:** http://localhost:8000/docs
+
+`docker compose up` brings up three services backed by one shared
+`warehouse` volume:
+
+| Service    | Purpose                                                                     |
+|------------|-----------------------------------------------------------------------------|
+| `pipeline` | one-shot — runs `python -m pipeline` (data_gen → bronze → silver → gold → forecasting), writes `/data/warehouse.duckdb`, exits |
+| `api`      | starts after `pipeline` succeeds — uvicorn on `:8000`, mounts the warehouse volume **read-only** |
+| `ui`       | starts after `api` is healthy — Streamlit on `:8501`, points at `http://api:8000` over the compose network |
+
+`OPENAI_API_KEY` is only consumed by `api`'s `/insights/*` routes; the
+pipeline and the dashboard's other tabs work without it.
+
+## Local-dev path (without docker)
+
+```bash
+pip install -r requirements.txt
+pip install -e .                 # makes `python -m <package>` work from anywhere
+cp .env.example .env             # then edit .env and paste your OPENAI_API_KEY
+
+python -m pipeline               # one-shot: data_gen → bronze → silver → gold → forecasting
+
+# Terminal A
+uvicorn api.app:app --host 0.0.0.0 --port 8000
+# Terminal B
+streamlit run code/ui/app.py
+
+pytest                           # run the test suite (146 tests; LLM is mocked, no live calls)
+```
+
+`OPENAI_API_KEY` is only required by `python -m insights …` and the
+`/insights/*` API routes — the data pipeline, forecasting, sales endpoints,
+and the entire test suite (LLM calls are mocked) work without it.
+`.env` is gitignored; `.env.example` is the committed template.
+
+If `python -m <package>` complains "No module named X" from the editable
+install path, the conventional alternative is to prepend `PYTHONPATH=code`
+(macOS / Linux) or `$env:PYTHONPATH = "code"` (Windows PowerShell). The
+Docker image sets `PYTHONPATH=/app/code`, so `python -m <package>` just
+works inside the container.
+
 ## Layout
 
 ```
 cpg-sales-intelligence/
 ├── code/                    # Python source (import root)
+│   ├── pipeline/            # end-to-end orchestrator (python -m pipeline)
 │   ├── data_gen/            # synthetic CPG data generator → data/raw/
 │   ├── ingestion/           # raw  → bronze
-│   ├── transform/           # bronze → silver → gold (silver landed; gold next)
-│   ├── forecasting/         # ML/stats numbers (sklearn / statsmodels)
-│   ├── insights/            # LLM narration + text-to-SQL (Anthropic Claude)
-│   ├── api/                 # FastAPI routers + services
-│   ├── ui/                  # Streamlit client
+│   ├── transform/           # bronze → silver → gold
+│   ├── forecasting/         # ML/stats numbers + champion-by-MAPE per series
+│   ├── insights/            # LLM narration + guarded text-to-SQL (OpenAI)
+│   ├── api/                 # FastAPI thin routers
+│   ├── ui/                  # Streamlit thin client
 │   └── tests/               # pytest suite
 ├── data/
 │   ├── raw/                 # CSV landings (gitignored)
 │   └── warehouse.duckdb     # one DuckDB file, schemas bronze/silver/gold (gitignored)
 ├── docs/
 │   ├── design/design-doc.md
-│   └── adr/                 # architecture decision records
+│   ├── adr/                 # architecture decision records (0001–0004)
+│   └── extension-points.md  # consolidated map of seams the next team will touch
 ├── logs/
 │   ├── activity_log.md      # HUMAN-OWNED — Claude never writes here
 │   └── build_log.md         # Claude's run log
 ├── .github/workflows/ci.yml
 ├── Dockerfile
+├── docker-compose.yml
 ├── pyproject.toml
 ├── requirements.txt
 ├── CLAUDE.md
@@ -40,56 +96,12 @@ cpg-sales-intelligence/
 |----------------|---------------------------------------------------------------------|
 | Language       | Python 3.11+                                                        |
 | Lakehouse      | DuckDB single file (local stand-in for Databricks; bronze/silver/gold schemas) |
-| Forecasting    | scikit-learn, statsmodels                                           |
-| LLM            | Anthropic Claude API                                                |
+| Forecasting    | scikit-learn, statsmodels (seasonal-naive + pooled LinReg, champion-by-MAPE) |
+| LLM            | OpenAI (gpt-4o-mini default), guarded text-to-SQL via sqlglot       |
 | API            | FastAPI + Pydantic                                                  |
 | UI             | Streamlit + Plotly                                                  |
-| Packaging / CI | Docker + GitHub Actions                                             |
+| Packaging / CI | Docker + docker-compose + GitHub Actions                            |
 
-## Quickstart
-
-```bash
-pip install -r requirements.txt
-pip install -e .                 # makes `python -m <package>` work from anywhere
-cp .env.example .env             # then open .env and paste your OPENAI_API_KEY
-
-python -m data_gen               # generate raw CSVs            → data/raw/
-python -m ingestion              # load bronze schema           → data/warehouse.duckdb
-python -m transform              # build silver + gold schemas  → data/warehouse.duckdb
-python -m forecasting            # backtest + write gold.forecast(_metrics) + .forecast_champion
-
-# LLM-narrated insights (needs OPENAI_API_KEY in .env)
-python -m insights summarize --region West --metric sell_in
-python -m insights ask "Which region had the most sell-out revenue in 2025?"
-
-# HTTP API (open /docs in a browser for Swagger UI)
-uvicorn api.app:app --host 0.0.0.0 --port 8000
-# or: python -m api --host 0.0.0.0 --port 8000
-
-# Streamlit dashboard (in another terminal — needs the API running)
-streamlit run code/ui/app.py
-# API_BASE_URL env override:  API_BASE_URL=http://host:8000 streamlit run code/ui/app.py
-# docker-compose to start both will land next.
-
-pytest                           # run the test suite (145 tests; LLM is mocked, no live calls)
-```
-
-`OPENAI_API_KEY` is required only by `python -m insights …` — the data
-pipeline + forecasting + the entire test suite (LLM calls are mocked)
-work without it. `.env` is gitignored; `.env.example` is the committed
-template.
-
-The editable install (`pip install -e .`) is the conventional Python way to
-make `python -m <package>` discover modules under `code/`. If you'd rather
-not install, prepend the import path each time:
-
-```bash
-PYTHONPATH=code python -m ingestion        # macOS / Linux
-$env:PYTHONPATH = "code"; python -m ingestion  # Windows PowerShell
-```
-
-The Docker image already sets `PYTHONPATH=/app/code`, so inside the container
-`python -m <package>` just works.
-
-See `docs/design/design-doc.md` for architecture and `docs/adr/` for the
-recorded decisions (currently ADRs 0001–0004).
+See `docs/design/design-doc.md` for the architecture in detail,
+`docs/adr/` for the recorded decisions, and `docs/extension-points.md`
+for the consolidated map of "swap X for Y when the constraint changes".

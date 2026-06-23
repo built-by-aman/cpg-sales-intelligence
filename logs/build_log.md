@@ -1010,3 +1010,102 @@ showing the missing URL and the boot command — no stack trace.
 4. **Plotly added to runtime deps in CMD-13.** Was in requirements.txt
    from CMD-03 (`plotly==5.24.1`). The UI imports `plotly.express`
    directly; no Plotly version drift since.
+
+---
+
+## 2026-06-23 — productionization: pipeline + docker-compose + CI image build + extension-points
+
+**Request:** Final slice. One-command full build (`python -m pipeline`),
+one-image multi-service `docker compose up`, CI builds the image,
+README clone-to-running quickstart, consolidated extension-points doc.
+
+**Files added:**
+
+- `code/pipeline/__init__.py`, `pipeline.py`, `__main__.py` — single
+  orchestrator that runs `data_gen → ingestion → transform.silver →
+  transform.gold → forecasting` in order, idempotent, returns a
+  per-step timing summary. CLI: `python -m pipeline [--db PATH]
+  [--raw PATH] [--seed N]`.
+- `docker-compose.yml` — three services on a shared `warehouse` named
+  volume:
+  * `pipeline` (one-shot): `python -m pipeline --db /data/...`, exits.
+  * `api` (`depends_on: pipeline service_completed_successfully`):
+    uvicorn on 8000, mounts `/data` **read-only**, healthcheck on
+    `/health`.
+  * `ui` (`depends_on: api service_healthy`): Streamlit on 8501,
+    `API_BASE_URL=http://api:8000` over the compose network.
+  All three reuse the same image (only `command` differs).
+  `env_file: [path: .env, required: false]` so a fresh clone without
+  `.env` still parses for CI; the live LLM features stay dark until
+  the user adds the key.
+- `docs/extension-points.md` — consolidated map of every "simple-now,
+  here is the seam" choice across 9 sections: DuckDB→Spark, synthetic
+  data→real feeds, static FX→daily, forecasting next-models,
+  LLM provider/tool-use/caching, API auth/cache/rate-limits,
+  ingestion incremental/partitioned, UI→SPA, deploy target.
+- `code/tests/test_pipeline.py` — single end-to-end smoke. Runs
+  `build_all()` against a tmp directory, asserts step order, asserts
+  every layer (bronze/silver/gold) wrote its headline table, asserts
+  the champion forecast has at least one real series.
+
+**Files updated:**
+
+- `Dockerfile` — fixed the `api.main:app` typo (was a CMD-03 bug;
+  should be `api.app:app`); pre-creates `/app/data/{raw,bronze,silver,
+  gold}` so a mounted-empty volume has the expected layout; exposes
+  both 8000 and 8501 ports.
+- `.github/workflows/ci.yml` — `docker` job renamed to "docker compose
+  build". Validates `docker compose config --quiet`, then runs
+  `docker compose build` (covers all three services in one shot, since
+  they share one image). Keeps the standalone `docker/build-push-action`
+  step as a redundant smoke.
+- `README.md` — first section is now the docker-compose quickstart
+  (three commands clone → running). Local-dev section follows with
+  `python -m pipeline` added to the sequence. Test count bumped from
+  145 → 146; layout diagram now lists `code/pipeline/` and
+  `docs/extension-points.md`.
+
+**Test result:** `pytest` — `146 passed in 46.17s` (was 145; added 1
+pipeline test).
+
+**`docker compose config --quiet`:** validates cleanly — proof that
+the three services + shared volume + healthcheck + env-file optional
+pattern are syntactically and semantically correct compose spec.
+
+**Pipeline local run (full chain in 6.59 s):**
+
+```
+data_gen          2.97s    → 8 raw CSVs (13,922 + 729 invoice rows; 125,424 POS rows)
+ingestion         1.24s    → bronze.{6 dim/POS tables} + bronze.invoices
+transform.silver  1.17s    → silver.{4 dims, 2 facts, rejects} + reconciliation
+transform.gold    0.58s    → gold.{fact_sales, by_geo, by_category, yoy, sellin_vs_sellout}
+forecasting       0.63s    → gold.forecast (660 rows) + .forecast_metrics + .forecast_champion
+                  -----
+                  6.59s    end-to-end
+```
+
+**Git commit (this run):** see `chore(prod): docker-compose ...` in `git log`.
+
+**Notes:**
+
+1. **`env_file` is optional in docker-compose.** Without
+   `required: false`, `docker compose config` fails outright on any
+   host that hasn't created `.env` yet — including CI. The optional
+   marker means a fresh clone runs `docker compose up` without ever
+   touching `.env` (the LLM features just refuse to run with a
+   friendly RuntimeError); add the key when you want the
+   `/insights/*` routes to actually call OpenAI.
+2. **Single-image, three-services pattern.** Pipeline / API / UI all
+   share `cpg-sales-intelligence:local`. Layered pip install is built
+   once, used three times. The price is that the UI container ships
+   uvicorn it doesn't run and the API container ships streamlit it
+   doesn't run — both negligible compared to the dep payload that
+   *every* service needs (duckdb, pandas, scikit-learn, etc).
+3. **Pipeline service exits 0; api/ui keep running.** Compose's
+   `service_completed_successfully` (and `service_healthy` for the
+   ui→api dep) is the right primitive for "build once, serve
+   continuously". The pipeline is re-runnable any time:
+   `docker compose run --rm pipeline`.
+4. **No app logic changed.** Strictly packaging + docs + a single
+   passthrough test; all 145 pre-existing tests stayed green
+   throughout the slice (146th test is the new pipeline smoke).

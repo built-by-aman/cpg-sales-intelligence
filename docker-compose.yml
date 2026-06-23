@@ -1,0 +1,77 @@
+# docker-compose.yml — orchestrates the full stack in one command.
+#
+#   docker compose up --build
+#
+# Brings up three services that share one named volume for the lakehouse:
+#
+#   1. pipeline   one-shot. Runs `python -m pipeline`, writes
+#                 /data/warehouse.duckdb to the shared volume, exits 0.
+#   2. api        starts after pipeline succeeds. Uvicorn on :8000,
+#                 mounts the shared volume read-only.
+#   3. ui         starts after api is up. Streamlit on :8501. Points at
+#                 the API at http://api:8000 via the compose network.
+#
+# Open http://localhost:8501 for the dashboard,
+#      http://localhost:8000/docs for the OpenAPI surface.
+#
+# Secrets: OPENAI_API_KEY (and any other env) is loaded from .env via
+# env_file. The .env file is gitignored; copy .env.example to .env and
+# add your key before running.
+
+services:
+
+  pipeline:
+    build: .
+    image: cpg-sales-intelligence:local
+    container_name: cpg-pipeline
+    command: ["python", "-m", "pipeline", "--db", "/data/warehouse.duckdb", "--raw", "/data/raw"]
+    volumes:
+      - warehouse:/data
+    env_file:
+      - path: .env
+        required: false
+    restart: "no"
+
+  api:
+    image: cpg-sales-intelligence:local
+    container_name: cpg-api
+    command: ["uvicorn", "api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    depends_on:
+      pipeline:
+        condition: service_completed_successfully
+    ports:
+      - "8000:8000"
+    volumes:
+      - warehouse:/data:ro
+    environment:
+      - WAREHOUSE_DB=/data/warehouse.duckdb
+    env_file:
+      - path: .env
+        required: false
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health').status==200 else 1)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  ui:
+    image: cpg-sales-intelligence:local
+    container_name: cpg-ui
+    command: ["streamlit", "run", "code/ui/app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true"]
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "8501:8501"
+    environment:
+      - API_BASE_URL=http://api:8000
+    env_file:
+      - path: .env
+        required: false
+    restart: unless-stopped
+
+volumes:
+  warehouse:
+    name: cpg_warehouse
